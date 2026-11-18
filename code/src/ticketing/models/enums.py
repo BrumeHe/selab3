@@ -1,0 +1,49 @@
+from enum import StrEnum
+
+
+class Role(StrEnum):
+    PARTICIPANT = "PARTICIPANT"
+    ORGANIZER = "ORGANIZER"
+    CHECK_IN_STAFF = "CHECK_IN_STAFF"
+    ADMIN = "ADMIN"
+
+
+class AccountStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    DISABLED = "DISABLED"
+
+
+class ApplicationStatus(StrEnum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+class EventStatus(StrEnum):
+    DRAFT = "DRAFT"
+    PENDING_REVIEW = "PENDING_REVIEW"
+    PUBLISHED = "PUBLISHED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+    ENDED = "ENDED"
+
+
+class RegistrationStatus(StrEnum):
+    CONFIRMED = "CONFIRMED"
+    WAITLISTED = "WAITLISTED"
+    CANCELLED = "CANCELLED"
+    CHECKED_IN = "CHECKED_IN"
+    ABSENT = "ABSENT"
+
+
+class NotificationType(StrEnum):
+    ORGANIZER_APPLICATION = "ORGANIZER_APPLICATION"
+    EVENT_REVIEW = "EVENT_REVIEW"
+    REGISTRATION_PROMOTED = "REGISTRATION_PROMOTED"
+    EVENT_CANCELLED = "EVENT_CANCELLED"
+    GENERAL = "GENERAL"
+
+
+class AuditResult(StrEnum):
+    SUCCESS = "SUCCESS"
+    FAILURE = "FAILURE"
