@@ -1,0 +1,78 @@
+@startuml
+title 活动票务与报名系统——系统用例图
+
+top to bottom direction
+skinparam packageStyle rectangle
+skinparam nodesep 30
+skinparam ranksep 50
+skinparam usecase {
+    BackgroundColor #FFFFFF
+    BorderColor #444444
+}
+
+actor "参与者" as Participant
+actor "活动组织者" as Organizer
+actor "检票人员" as CheckInStaff
+actor "平台管理员" as Administrator
+
+rectangle "活动票务与报名系统" {
+    package "参与者功能" {
+        usecase "注册与登录" as UC_Auth
+        usecase "浏览与查看活动" as UC_ViewEvents
+        usecase "报名活动" as UC_RegisterEvent
+        usecase "加入候补" as UC_JoinWaitlist
+        usecase "管理报名与候补" as UC_ManageRegistration
+        usecase "出示动态签到码" as UC_ShowTicket
+        usecase "查看站内通知" as UC_ViewNotifications
+    }
+
+    package "组织者功能" {
+        usecase "申请组织者资质" as UC_ApplyOrganizer
+        usecase "管理自己的活动" as UC_ManageEvent
+        usecase "提交活动审核" as UC_SubmitReview
+        usecase "设置检票人员" as UC_AssignStaff
+        usecase "导出名单与查看统计" as UC_ExportAndStatistics
+    }
+
+    package "验票功能" {
+        usecase "验票核销" as UC_VerifyTicket
+    }
+
+    package "平台治理" {
+        usecase "审核组织者资质" as UC_ReviewOrganizer
+        usecase "审核活动" as UC_ReviewEvent
+        usecase "下架活动与禁用账号" as UC_Govern
+        usecase "维护活动分类" as UC_ManageCategories
+        usecase "查询日志与平台统计" as UC_LogsAndStatistics
+    }
+}
+
+Participant --> UC_Auth
+Participant --> UC_ViewEvents
+Participant --> UC_RegisterEvent
+Participant --> UC_ManageRegistration
+Participant --> UC_ShowTicket
+Participant --> UC_ViewNotifications
+
+Organizer --> UC_ApplyOrganizer
+Organizer --> UC_ManageEvent
+Organizer --> UC_SubmitReview
+Organizer --> UC_AssignStaff
+Organizer --> UC_ExportAndStatistics
+
+CheckInStaff --> UC_VerifyTicket
+
+Administrator --> UC_ReviewOrganizer
+Administrator --> UC_ReviewEvent
+Administrator --> UC_Govern
+Administrator --> UC_ManageCategories
+Administrator --> UC_LogsAndStatistics
+
+UC_JoinWaitlist ..> UC_RegisterEvent : <<extend>>\n[票种已满且候补未满]
+
+note as N_Permission
+    除注册登录和活动浏览外，其余用例均需登录，后端统一校验权限。
+    组织者仅管理自己的活动；检票人员不得补签或撤销签到；
+    管理员不得直接修改报名或签到状态。
+end note
+@enduml

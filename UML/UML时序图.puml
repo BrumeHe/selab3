@@ -1,0 +1,61 @@
+@startuml
+title 报名与候补时序图
+
+hide footbox
+skinparam responseMessageBelowArrow true
+
+actor Participant as "参与者"
+participant UI as "报名界面"
+control RegistrationController
+control RegistrationService
+control EventService
+database Database as "数据库"
+
+Participant -> UI : 选择票种并提交报名
+UI -> RegistrationController : submitRegistration(ticketTypeId)
+RegistrationController -> RegistrationService : register(ticketTypeId)
+
+RegistrationService -> RegistrationService : 校验登录身份与利益冲突
+RegistrationService -> EventService : 校验活动状态与票种
+EventService --> RegistrationService : 已发布、报名中且票种有效
+RegistrationService -> Database : 查询有效报名记录
+
+alt 已存在有效报名记录
+    RegistrationService --> RegistrationController : 您已报名该活动
+else 无有效报名记录
+    RegistrationService -> Database : 开启事务
+    RegistrationService -> Database : 按服务器时间校验报名截止时间
+
+    alt 报名已截止
+        RegistrationService -> Database : 回滚事务
+        RegistrationService --> RegistrationController : 报名已截止
+    else 截止时间有效
+        RegistrationService -> Database : 原子校验并占用票种名额
+        Database --> RegistrationService : 占用成功或名额已满
+
+        alt 名额占用成功
+            RegistrationService -> Database : 创建报名成功记录
+            RegistrationService -> Database : 提交事务
+            RegistrationService --> RegistrationController : 报名成功
+        else 名额已满
+            alt 候补人数小于票种容量的50%
+                RegistrationService -> Database : 创建候补记录并分配队列顺序
+                RegistrationService -> Database : 提交事务
+                RegistrationService --> RegistrationController : 已加入候补队列
+            else 候补已满
+                RegistrationService -> Database : 回滚事务
+                RegistrationService --> RegistrationController : 候补已满
+            end
+        end
+    end
+end
+
+RegistrationController --> UI : 返回报名结果
+UI --> Participant : 显示报名、候补或失败结果
+
+note over RegistrationService,Database
+    并发请求通过数据库事务与原子容量控制竞争名额，registeredCount <= capacity。
+    后端幂等和唯一约束防止重复报名；按钮置灰3秒仅用于减少连续点击。
+    报名、候补及失败结果均记录操作日志。
+end note
+@enduml

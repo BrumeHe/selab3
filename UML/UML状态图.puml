@@ -1,0 +1,54 @@
+@startuml
+title 活动状态图
+
+left to right direction
+skinparam shadowing false
+skinparam state {
+    BackgroundColor #FFFFFF
+    BorderColor #444444
+}
+skinparam note {
+    BackgroundColor #FFF8DC
+    BorderColor #999999
+}
+
+state "草稿" as Draft
+state "待审核" as PendingReview
+state "已发布" as Published
+state "已驳回" as Rejected
+state "已取消" as Cancelled
+state "已结束" as Ended
+
+[*] --> Draft : 通过资质审核的组织者\n完整填写并创建活动
+
+Draft --> PendingReview : 组织者提交审核
+PendingReview --> Published : 管理员审核通过
+PendingReview --> Rejected : 管理员审核驳回并记录原因
+Rejected --> PendingReview : 组织者修改后重新提交审核
+
+Draft --> Cancelled : 组织者取消活动
+PendingReview --> Cancelled : 组织者取消活动或管理员处置
+Published --> Cancelled : 组织者取消、管理员强制下架\n或组织者账号禁用
+
+Published --> Ended : 系统根据活动结束自动流转
+
+Cancelled --> [*] : 不可恢复
+Ended --> [*] : 不可重新开放报名
+
+note bottom of Cancelled
+    若从“已发布”进入本状态：
+    批量将“报名成功”和“候补中”的报名记录
+    改为“已取消”，并发送站内通知。
+end note
+
+note bottom of Ended
+    进入本状态时，批量取消仍为“候补中”的记录，
+    不单独发送通知。
+end note
+
+legend bottom
+    所有审核、取消和结束操作均写入日志。
+    已取消、已结束均为终态；不存在跳过审核直接发布的路径。
+endlegend
+
+@enduml

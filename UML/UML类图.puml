@@ -1,0 +1,102 @@
+@startuml
+title 核心领域类图
+
+left to right direction
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+skinparam nodesep 45
+skinparam ranksep 60
+hide circle
+hide empty methods
+
+class User {
+    userId
+    studentId
+    name
+    role
+    accountStatus
+}
+
+class OrganizerApplication {
+    applicationId
+    material
+    status
+    reviewedAt
+}
+
+class Category {
+    categoryId
+    name
+    enabled
+}
+
+class Event {
+    eventId
+    title
+    startTime
+    endTime
+    location
+    registrationDeadline
+    description
+    contact
+    status
+}
+
+class TicketType {
+    ticketTypeId
+    name
+    capacity
+    registeredCount
+}
+
+class Registration {
+    registrationId
+    status
+    queuePosition
+    promotionDeadline
+    registeredAt
+    checkedInAt
+}
+
+class CheckInTicket {
+    ticketId
+    dynamicCode
+    generatedAt
+    redeemedAt
+}
+
+class Notification {
+    notificationId
+    type
+    content
+    eventKey
+    readStatus
+    createdAt
+}
+
+User "1" -- "0..*" OrganizerApplication : 提交
+User "1" -- "0..*" Event : 创建
+Category "1" -- "0..*" Event : 分类
+Event "1" *-- "1..*" TicketType : 包含
+
+User "1" -- "0..*" Registration : 拥有
+Event "1" -- "0..*" Registration : 产生
+TicketType "1" -- "0..*" Registration : 对应
+Registration "1" -- "0..1" CheckInTicket : 签到凭证
+User "1" -- "0..*" Notification : 接收
+
+note bottom of User
+    studentId 唯一
+end note
+
+note bottom of TicketType
+    registeredCount <= capacity
+    候补人数 <= capacity 的 50%
+end note
+
+note bottom of Registration
+    同一用户对同一活动同一场次
+    仅有一条有效报名记录
+    已取消、已签到、缺席为终态
+end note
+@enduml

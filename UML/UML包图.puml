@@ -1,0 +1,59 @@
+@startuml
+title 活动票务与报名系统——系统架构包图
+
+top to bottom direction
+skinparam packageStyle rectangle
+skinparam linetype ortho
+skinparam nodesep 35
+skinparam ranksep 45
+
+package "角色界面" as UI {
+    package "参与者界面" as ParticipantUI
+    package "组织者界面" as OrganizerUI
+    package "检票人员界面" as CheckInUI
+    package "管理员界面" as AdminUI
+}
+
+package "业务服务" as Business {
+    package "用户与权限" as UserAuth
+    package "分类与查询" as CategoryQuery
+    package "活动管理" as EventManagement
+    package "报名与候补" as Registration
+    package "签到验票" as CheckIn
+    package "站内通知" as Notification
+    package "统计与导出" as StatisticsExport
+    package "审核与平台治理" as Governance
+}
+
+package "基础支撑" as Infrastructure {
+    package "事务与并发控制" as TransactionControl
+    package "定时任务" as ScheduledTasks
+    package "日志服务" as LogService
+}
+
+package "数据存储" as DataStorage {
+    package "业务数据库" as BusinessDB
+    package "操作日志数据" as LogData
+}
+
+ParticipantUI ..> CategoryQuery : 浏览查询
+ParticipantUI ..> Registration : 报名候补
+OrganizerUI ..> EventManagement : 管理活动
+CheckInUI ..> CheckIn : 验票
+AdminUI ..> Governance : 审核治理
+
+EventManagement ..> CategoryQuery : 读取分类
+Registration ..> EventManagement : 读取活动与票种
+CheckIn ..> Registration : 更新签到状态
+Governance ..> UserAuth : 资质与账号管理
+Governance ..> EventManagement : 审核与处置
+EventManagement ..> Notification : 活动取消通知
+Registration ..> Notification : 递补通知
+StatisticsExport ..> Registration : 读取报名数据
+
+Registration ..> TransactionControl : 容量与一致性控制
+ScheduledTasks ..> Business : 结束、递补与缺席处理
+Business ..> LogService : 记录关键操作
+Business ..> BusinessDB : 统一持久化
+LogService ..> LogData : 保存与查询
+@enduml
