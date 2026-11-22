@@ -11,7 +11,7 @@ from ticketing.errors import (
     PermissionDeniedError,
     ValidationError,
 )
-from ticketing.models.entities import Category, Event, TicketType
+from ticketing.models.entities import Category, Event, TicketType, User
 from ticketing.models.enums import (
     EventStatus,
     NotificationType,
@@ -325,12 +325,42 @@ class EventService:
             f"移除检票人员：{user_id}",
         )
 
+    def get_event(self, event_id: int) -> Event:
+        return self._get_event(event_id)
+
+    def list_ticket_types(self, event_id: int) -> list[TicketType]:
+        self._get_event(event_id)
+        return self.ticket_types.list_for_event(event_id)
+
     def list_published(self) -> list[Event]:
         return self.events.list_by_status(EventStatus.PUBLISHED)
+
+    def list_pending_review(self, actor_id: int) -> list[Event]:
+        self.access.require_role(actor_id, Role.ADMIN)
+        return self.events.list_by_status(EventStatus.PENDING_REVIEW)
 
     def list_own(self, actor_id: int) -> list[Event]:
         self.access.require_role(actor_id, Role.ORGANIZER)
         return self.events.list_by_organizer(actor_id)
+
+    def list_staff(self, actor_id: int, event_id: int) -> list[User]:
+        self._get_owned_event(actor_id, event_id)
+        return [
+            user
+            for user_id in self.staff.list_user_ids(event_id)
+            if (user := self.users.get_by_id(user_id)) is not None
+        ]
+
+    def assign_staff_by_student_id(
+        self,
+        actor_id: int,
+        event_id: int,
+        student_id: str,
+    ) -> None:
+        user = self.users.get_by_student_id(student_id.strip())
+        if user is None:
+            raise NotFoundError("该学号对应的用户不存在")
+        self.assign_staff(actor_id, event_id, user.user_id)
 
     def _get_event(self, event_id: int) -> Event:
         event = self.events.get_by_id(event_id)

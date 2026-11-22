@@ -15,7 +15,7 @@ from ticketing.errors import (
     TicketingError,
     ValidationError,
 )
-from ticketing.models.entities import Registration
+from ticketing.models.entities import Event, Registration
 from ticketing.models.enums import AuditResult, EventStatus, RegistrationStatus, Role
 from ticketing.repositories.events import EventRepository, EventStaffRepository
 from ticketing.repositories.registrations import (
@@ -78,6 +78,14 @@ class CheckInService:
                 UTC,
             ),
         )
+
+    def list_assigned_events(self, actor_id: int) -> list[Event]:
+        self.access.require_role(actor_id, Role.CHECK_IN_STAFF)
+        return [
+            event
+            for event_id in self.staff.list_event_ids(actor_id)
+            if (event := self.events.get_by_id(event_id)) is not None
+        ]
 
     def redeem(self, actor_id: int, event_id: int, code: str) -> Registration:
         try:

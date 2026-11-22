@@ -1,5 +1,6 @@
 from ticketing.database import Database
 from ticketing.errors import ConflictError, NotFoundError
+from ticketing.models.entities import User
 from ticketing.models.enums import AccountStatus, EventStatus, Role
 from ticketing.repositories.users import UserRepository
 from ticketing.services.access import AccessControl
@@ -13,6 +14,10 @@ class AdminService:
         self.access = AccessControl(database)
         self.users = UserRepository(database)
         self.audit = event_service.audit
+
+    def list_users(self, actor_id: int) -> list[User]:
+        self.access.require_role(actor_id, Role.ADMIN)
+        return self.users.list_all()
 
     def disable_user(self, actor_id: int, target_user_id: int) -> None:
         self.access.require_role(actor_id, Role.ADMIN)

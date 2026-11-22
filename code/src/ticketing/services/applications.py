@@ -56,6 +56,10 @@ class OrganizerApplicationService:
         )
         return application
 
+    def list_for_user(self, actor_id: int) -> list[OrganizerApplication]:
+        self.access.get_active_user(actor_id)
+        return self.applications.list_for_user(actor_id)
+
     def list_pending(self, actor_id: int) -> list[OrganizerApplication]:
         self.access.require_role(actor_id, Role.ADMIN)
         return self.applications.list_pending()

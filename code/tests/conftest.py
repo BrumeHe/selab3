@@ -1,9 +1,20 @@
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 import pytest
+from PySide6.QtWidgets import QApplication
 
 from ticketing.database import Database
+
+
+@pytest.fixture(scope="session")
+def qapp() -> Iterator[QApplication]:
+    app = QApplication.instance() or QApplication([])
+    yield app
+    app.quit()
 
 
 @pytest.fixture

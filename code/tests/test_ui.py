@@ -1,0 +1,139 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from ticketing.bootstrap import initialize_application
+from ticketing.context import ApplicationContext
+from ticketing.database import Database
+from ticketing.models.entities import User
+from ticketing.models.enums import AccountStatus, Role
+from ticketing.repositories.users import UserRepository
+from ticketing.services.events import EventInput, TicketTypeInput
+from ticketing.ui.organizer import EventEditorDialog
+from ticketing.ui.participant import BrowseEventsPage, MyRegistrationsPage
+from ticketing.ui.staff import StaffPage
+
+
+def create_user(
+    context: ApplicationContext,
+    suffix: str,
+    roles: tuple[Role, ...],
+) -> User:
+    return UserRepository(context.database).create(
+        User(
+            student_id=f"ui-{suffix}",
+            username=f"ui-{suffix}",
+            password_hash="hash",
+            name=f"UI {suffix}",
+            account_status=AccountStatus.ACTIVE,
+            created_at=datetime.now(UTC),
+            roles=roles,
+        )
+    )
+
+
+def publish_event(context: ApplicationContext, organizer: User):
+    admin = context.auth.login("admin", "Admin123!")
+    category = context.categories.list_all(enabled_only=True)[0]
+    now = datetime.now(UTC)
+    event = context.events.create_event(
+        organizer.user_id,
+        EventInput(
+            category_id=category.category_id,
+            title="UI Test Event",
+            start_time=now + timedelta(days=2),
+            end_time=now + timedelta(days=2, hours=2),
+            location="UI Lab",
+            registration_deadline=now + timedelta(days=1),
+            description="Created for UI verification",
+            contact="ui@example.com",
+            ticket_types=(TicketTypeInput("Standard", 3),),
+        ),
+    )
+    context.events.submit_for_review(organizer.user_id, event.event_id)
+    return context.events.review_event(
+        admin.user_id,
+        event.event_id,
+        approve=True,
+        comment="Approved",
+    )
+
+
+def test_participant_browse_register_and_dynamic_code(
+    qapp: QApplication,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initialize_application(database)
+    context = ApplicationContext(database)
+    organizer = create_user(
+        context,
+        "organizer",
+        (Role.PARTICIPANT, Role.ORGANIZER),
+    )
+    participant = create_user(context, "participant", (Role.PARTICIPANT,))
+    event = publish_event(context, organizer)
+    context.current_user = participant
+    monkeypatch.setattr("ticketing.ui.participant.show_info", lambda *_: None)
+
+    browse = BrowseEventsPage(context)
+    assert browse.event_table.rowCount() == 1
+    assert browse.ticket_table.rowCount() == 1
+
+    browse._register()
+
+    registrations = context.registrations.list_for_user(participant.user_id)
+    assert len(registrations) == 1
+    assert registrations[0].event_id == event.event_id
+    my_registrations = MyRegistrationsPage(context)
+    my_registrations.table.selectRow(0)
+    my_registrations._start_code()
+    assert my_registrations.code.text().count(".") == 2
+
+    my_registrations.close()
+    browse.close()
+
+
+def test_event_editor_saves_real_event(
+    qapp: QApplication,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initialize_application(database)
+    context = ApplicationContext(database)
+    organizer = create_user(context, "editor", (Role.ORGANIZER,))
+    context.current_user = organizer
+    monkeypatch.setattr("ticketing.ui.organizer.show_info", lambda *_: None)
+    dialog = EventEditorDialog(context)
+    dialog.title.setText("Editor Event")
+    dialog.location.setText("Room 202")
+    dialog.contact.setText("editor@example.com")
+    dialog.description.setPlainText("Editor description")
+
+    dialog._save()
+
+    events = context.events.list_own(organizer.user_id)
+    assert len(events) == 1
+    assert events[0].title == "Editor Event"
+    assert len(context.events.list_ticket_types(events[0].event_id)) == 1
+    dialog.close()
+
+
+def test_staff_page_lists_assigned_event(
+    qapp: QApplication,
+    database: Database,
+) -> None:
+    initialize_application(database)
+    context = ApplicationContext(database)
+    organizer = create_user(context, "organizer", (Role.ORGANIZER,))
+    staff = create_user(context, "staff", (Role.PARTICIPANT,))
+    event = publish_event(context, organizer)
+    context.events.assign_staff(organizer.user_id, event.event_id, staff.user_id)
+    context.current_user = staff
+
+    page = StaffPage(context)
+
+    assert page.table.rowCount() == 1
+    assert page.table.item(0, 1).text() == "UI Test Event"
+    page.close()
