@@ -84,6 +84,17 @@ class RegistrationRepository:
         ).fetchall()
         return [self._from_row(row) for row in rows]
 
+    def next_queue_position(self, ticket_type_id: int) -> int:
+        row = self.database.connection.execute(
+            """
+            SELECT COALESCE(MAX(queue_position), 0) + 1 AS position
+            FROM registrations
+            WHERE ticket_type_id = ? AND status = 'WAITLISTED'
+            """,
+            (ticket_type_id,),
+        ).fetchone()
+        return int(row["position"])
+
     def count_with_status(
         self,
         ticket_type_id: int,

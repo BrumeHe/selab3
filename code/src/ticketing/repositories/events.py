@@ -205,6 +205,29 @@ class TicketTypeRepository:
             (event_id,),
         )
 
+    def try_occupy_slot(self, ticket_type_id: int) -> bool:
+        cursor = self.database.connection.execute(
+            """
+            UPDATE ticket_types
+            SET registered_count = registered_count + 1
+            WHERE ticket_type_id = ? AND registered_count < capacity
+            """,
+            (ticket_type_id,),
+        )
+        return cursor.rowcount == 1
+
+    def release_slot(self, ticket_type_id: int) -> None:
+        cursor = self.database.connection.execute(
+            """
+            UPDATE ticket_types
+            SET registered_count = registered_count - 1
+            WHERE ticket_type_id = ? AND registered_count > 0
+            """,
+            (ticket_type_id,),
+        )
+        if cursor.rowcount != 1:
+            raise LookupError("Ticket type not found or has no occupied slots")
+
     def update(self, ticket_type: TicketType) -> None:
         if ticket_type.ticket_type_id is None:
             raise ValueError("Ticket type ID is required")
