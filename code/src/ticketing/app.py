@@ -1,6 +1,9 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget
 
+from ticketing.bootstrap import initialize_application
+from ticketing.database import Database
+
 
 class TicketingApp(QMainWindow):
     def __init__(self) -> None:
@@ -31,10 +34,15 @@ class TicketingApp(QMainWindow):
 
 
 def main() -> int:
+    database = Database()
+    initialize_application(database)
     app = QApplication([])
     window = TicketingApp()
     window.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        database.close()
 
 
 if __name__ == "__main__":

@@ -199,6 +199,12 @@ class TicketTypeRepository:
         ).fetchall()
         return [self._from_row(row) for row in rows]
 
+    def delete_for_event(self, event_id: int) -> None:
+        self.database.connection.execute(
+            "DELETE FROM ticket_types WHERE event_id = ?",
+            (event_id,),
+        )
+
     def update(self, ticket_type: TicketType) -> None:
         if ticket_type.ticket_type_id is None:
             raise ValueError("Ticket type ID is required")

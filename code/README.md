@@ -1,6 +1,6 @@
 # 活动票务与报名系统
 
-基于 Python、PySide6 和 SQLite 的单机桌面应用。当前处于工程搭建阶段，业务需求见 `docs/requirements.md`。
+基于 Python、PySide6 和 SQLite 的单机桌面应用。业务需求见 `docs/requirements.md`。当前已实现领域模型、数据库、认证、权限、资质审核和活动状态管理，报名与签到功能仍在开发中。
 
 ## 环境要求
 
@@ -37,12 +37,19 @@ python -m ticketing
 campus-ticketing
 ```
 
+首次运行会创建 `data/ticketing.db`，初始化活动分类和管理员账号。默认管理员登录信息为：
+
+- 用户名：`admin`
+- 密码：`Admin123!`
+
+可以在首次运行前通过环境变量 `TICKETING_ADMIN_PASSWORD` 设置不同的初始密码。数据库创建后，修改该环境变量不会重置已有管理员密码。
+
 ## 检查
 
 ```bash
-python -m compileall src
+python -m compileall src tests
 ruff check .
 pytest
 ```
 
-业务测试将在对应模块实现时添加。
+测试使用独立临时数据库，不会修改 `data/ticketing.db`。
