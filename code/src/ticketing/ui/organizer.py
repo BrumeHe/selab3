@@ -333,6 +333,7 @@ class OrganizerEventsPage(QWidget):
         layout.addWidget(PageHeader("我的活动", "管理草稿、审核进度和已发布活动"))
         card = Card()
         self.table = make_table(("ID", "标题", "开始时间", "状态", "审核或取消意见"))
+        self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.currentCellChanged.connect(self._show_comment)
         card.layout.addWidget(self.table)
         self.comment = QLabel("选择活动后显示审核或取消意见")

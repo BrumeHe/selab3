@@ -16,9 +16,11 @@ from ticketing.database import Database
 def qapp() -> Iterator[QApplication]:
     app = QApplication.instance() or QApplication([])
     yield app
+    app.closeAllWindows()
     gc.collect()
-    app.processEvents()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    for _ in range(3):
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
     gc.collect()
     app.quit()

@@ -275,3 +275,22 @@ def test_multi_session_editor_participant_selector_and_admin_take_down(
     assert context.events.get_event(event.event_id).status.value == "CANCELLED"
     published.close()
     editor.close()
+
+
+def test_category_status_badge_is_not_clipped(
+    qapp: QApplication,
+    database: Database,
+) -> None:
+    from ticketing.ui.admin import CategoryAdminPage
+
+    initialize_application(database)
+    context = ApplicationContext(database)
+    context.current_user = context.auth.login("admin", "Admin123!")
+    page = CategoryAdminPage(context)
+    page.show()
+    qapp.processEvents()
+
+    badge = page.table.cellWidget(0, 2)
+    assert badge.text() == "启用"
+    assert badge.height() >= badge.sizeHint().height()
+    page.close()
