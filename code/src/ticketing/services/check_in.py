@@ -15,9 +15,19 @@ from ticketing.errors import (
     TicketingError,
     ValidationError,
 )
-from ticketing.models.entities import Event, Registration
-from ticketing.models.enums import AuditResult, EventStatus, RegistrationStatus, Role
-from ticketing.repositories.events import EventRepository, EventStaffRepository
+from ticketing.models.entities import Event, EventSession, Registration
+from ticketing.models.enums import (
+    AuditResult,
+    EventStatus,
+    RegistrationStatus,
+    Role,
+    SessionStatus,
+)
+from ticketing.repositories.events import (
+    EventRepository,
+    EventSessionRepository,
+    EventStaffRepository,
+)
 from ticketing.repositories.registrations import (
     CheckInTicketRepository,
     RegistrationRepository,
@@ -46,6 +56,7 @@ class CheckInService:
         self.clock = clock
         self.access = AccessControl(database)
         self.events = EventRepository(database)
+        self.sessions = EventSessionRepository(database)
         self.staff = EventStaffRepository(database)
         self.registrations = RegistrationRepository(database)
         self.tickets = CheckInTicketRepository(database)
@@ -59,12 +70,17 @@ class CheckInService:
             raise NotFoundError("报名记录不存在或不属于当前用户")
         if registration.status is not RegistrationStatus.CONFIRMED:
             raise ConflictError("只有成功报名的记录可以出示签到码")
-        event = self.events.get_by_id(registration.event_id)
+        session = self.sessions.get_by_id(registration.session_id)
+        if session is None:
+            raise NotFoundError("活动场次不存在")
+        event = self.events.get_by_id(session.event_id)
         if event is None:
             raise NotFoundError("活动不存在")
         now = self.clock()
-        if event.status is not EventStatus.PUBLISHED or now >= event.end_time:
+        if event.status is not EventStatus.PUBLISHED:
             raise ConflictError("活动已取消或结束，不能出示签到码")
+        if session.status is not SessionStatus.SCHEDULED or now >= session.end_time:
+            raise ConflictError("场次已取消或结束，不能出示签到码")
         ticket = self.tickets.get_by_registration_id(registration_id)
         if ticket is None:
             raise NotFoundError("签到凭证不存在")
@@ -79,6 +95,17 @@ class CheckInService:
             ),
         )
 
+    def list_assigned_sessions(self, actor_id: int) -> list[EventSession]:
+        self.access.require_role(actor_id, Role.CHECK_IN_STAFF)
+        sessions = []
+        for event_id in self.staff.list_event_ids(actor_id):
+            sessions.extend(
+                session
+                for session in self.sessions.list_for_event(event_id)
+                if session.status is SessionStatus.SCHEDULED
+            )
+        return sorted(sessions, key=lambda session: session.start_time)
+
     def list_assigned_events(self, actor_id: int) -> list[Event]:
         self.access.require_role(actor_id, Role.CHECK_IN_STAFF)
         return [
@@ -87,32 +114,37 @@ class CheckInService:
             if (event := self.events.get_by_id(event_id)) is not None
         ]
 
-    def redeem(self, actor_id: int, event_id: int, code: str) -> Registration:
+    def redeem(self, actor_id: int, session_id: int, code: str) -> Registration:
         try:
-            return self._redeem(actor_id, event_id, code.strip())
+            return self._redeem(actor_id, session_id, code.strip())
         except TicketingError as error:
             self.audit.record(
                 actor_id,
                 "REDEEM_CHECK_IN",
-                "EVENT",
-                event_id,
+                "SESSION",
+                session_id,
                 str(error),
                 AuditResult.FAILURE,
             )
             raise
 
-    def _redeem(self, actor_id: int, event_id: int, code: str) -> Registration:
+    def _redeem(self, actor_id: int, session_id: int, code: str) -> Registration:
         self.access.require_role(actor_id, Role.CHECK_IN_STAFF)
-        event = self.events.get_by_id(event_id)
+        session = self.sessions.get_by_id(session_id)
+        if session is None:
+            raise NotFoundError("活动场次不存在")
+        event = self.events.get_by_id(session.event_id)
         if event is None:
             raise NotFoundError("活动不存在")
-        if not self.staff.is_assigned(event_id, actor_id):
+        if not self.staff.is_assigned(session.event_id, actor_id):
             raise PermissionDeniedError("你不是该活动的检票人员")
         now = self.clock()
         if event.status is not EventStatus.PUBLISHED:
             raise ConflictError("活动当前不能验票")
-        if now < event.start_time - timedelta(minutes=60) or now > event.end_time:
-            raise ConflictError("当前时间不在验票时间范围内")
+        if session.status is not SessionStatus.SCHEDULED:
+            raise ConflictError("场次已取消或结束，不能验票")
+        if now < session.start_time - timedelta(minutes=60) or now > session.end_time:
+            raise ConflictError("当前时间不在该场次的验票时间范围内")
         ticket_id, window, signature = self._parse_code(code)
         expected = self._sign(ticket_id, window)
         if not hmac.compare_digest(signature, expected):
@@ -125,8 +157,10 @@ class CheckInService:
             if ticket is None or ticket.redeemed_at is not None:
                 raise ConflictError("签到凭证不存在或已核销")
             registration = self.registrations.get_by_id(ticket.registration_id)
-            if registration is None or registration.event_id != event_id:
-                raise ValidationError("签到码不属于当前活动")
+            if registration is None:
+                raise NotFoundError("报名记录不存在")
+            if registration.session_id != session_id:
+                raise ValidationError("签到码不属于当前场次")
             if registration.status is not RegistrationStatus.CONFIRMED:
                 raise ConflictError("报名记录已签到或不可验票")
             checked_in = replace(
@@ -141,7 +175,7 @@ class CheckInService:
                 "REDEEM_CHECK_IN",
                 "REGISTRATION",
                 registration.registration_id,
-                "验票核销成功",
+                f"场次 {session_id} 验票核销成功",
             )
             return checked_in
 

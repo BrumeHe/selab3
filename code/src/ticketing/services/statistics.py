@@ -7,7 +7,11 @@ from ticketing.database import Database
 from ticketing.errors import NotFoundError, PermissionDeniedError
 from ticketing.models.entities import AuditLog, Event
 from ticketing.models.enums import RegistrationStatus, Role
-from ticketing.repositories.events import EventRepository, TicketTypeRepository
+from ticketing.repositories.events import (
+    EventRepository,
+    EventSessionRepository,
+    TicketTypeRepository,
+)
 from ticketing.repositories.registrations import RegistrationRepository
 from ticketing.repositories.support import AuditLogRepository
 from ticketing.repositories.users import UserRepository
@@ -27,10 +31,21 @@ class TicketStatistics:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionStatistics:
+    session_id: int
+    name: str
+    tickets: tuple[TicketStatistics, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class EventStatistics:
     event_id: int
     title: str
-    tickets: tuple[TicketStatistics, ...]
+    sessions: tuple[SessionStatistics, ...]
+
+    @property
+    def tickets(self) -> tuple[TicketStatistics, ...]:
+        return tuple(ticket for session in self.sessions for ticket in session.tickets)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +62,7 @@ class StatisticsService:
         self.database = database
         self.access = AccessControl(database)
         self.events = EventRepository(database)
+        self.sessions = EventSessionRepository(database)
         self.ticket_types = TicketTypeRepository(database)
         self.registrations = RegistrationRepository(database)
         self.users = UserRepository(database)
@@ -54,39 +70,48 @@ class StatisticsService:
 
     def event_statistics(self, actor_id: int, event_id: int) -> EventStatistics:
         event = self._authorize_event(actor_id, event_id)
-        statistics = []
-        for ticket in self.ticket_types.list_for_event(event_id):
-            statistics.append(
-                TicketStatistics(
-                    ticket_type_id=ticket.ticket_type_id,
-                    name=ticket.name,
-                    capacity=ticket.capacity,
-                    confirmed=self._count(
-                        ticket.ticket_type_id,
-                        RegistrationStatus.CONFIRMED,
-                    ),
-                    waitlisted=self._count(
-                        ticket.ticket_type_id,
-                        RegistrationStatus.WAITLISTED,
-                    ),
-                    checked_in=self._count(
-                        ticket.ticket_type_id,
-                        RegistrationStatus.CHECKED_IN,
-                    ),
-                    absent=self._count(
-                        ticket.ticket_type_id,
-                        RegistrationStatus.ABSENT,
-                    ),
-                    cancelled=self._count(
-                        ticket.ticket_type_id,
-                        RegistrationStatus.CANCELLED,
-                    ),
+        session_statistics = []
+        for session in self.sessions.list_for_event(event_id):
+            tickets = []
+            for ticket in self.ticket_types.list_for_session(session.session_id):
+                tickets.append(
+                    TicketStatistics(
+                        ticket_type_id=ticket.ticket_type_id,
+                        name=ticket.name,
+                        capacity=ticket.capacity,
+                        confirmed=self._count(
+                            ticket.ticket_type_id,
+                            RegistrationStatus.CONFIRMED,
+                        ),
+                        waitlisted=self._count(
+                            ticket.ticket_type_id,
+                            RegistrationStatus.WAITLISTED,
+                        ),
+                        checked_in=self._count(
+                            ticket.ticket_type_id,
+                            RegistrationStatus.CHECKED_IN,
+                        ),
+                        absent=self._count(
+                            ticket.ticket_type_id,
+                            RegistrationStatus.ABSENT,
+                        ),
+                        cancelled=self._count(
+                            ticket.ticket_type_id,
+                            RegistrationStatus.CANCELLED,
+                        ),
+                    )
+                )
+            session_statistics.append(
+                SessionStatistics(
+                    session_id=session.session_id,
+                    name=session.name,
+                    tickets=tuple(tickets),
                 )
             )
         return EventStatistics(
             event_id=event_id,
             title=event.title,
-            tickets=tuple(statistics),
+            sessions=tuple(session_statistics),
         )
 
     def export_event_registrations(
@@ -102,12 +127,25 @@ class StatisticsService:
             ticket.ticket_type_id: ticket.name
             for ticket in self.ticket_types.list_for_event(event_id)
         }
+        sessions = {
+            session.session_id: session.name
+            for session in self.sessions.list_for_event(event_id)
+        }
         users = {user.user_id: user for user in self.users.list_all()}
 
         with output_path.open("w", encoding="utf-8", newline="") as output:
             writer = csv.writer(output)
             writer.writerow(
-                ("学号", "用户名", "姓名", "票种", "状态", "报名时间", "签到时间")
+                (
+                    "学号",
+                    "用户名",
+                    "姓名",
+                    "场次",
+                    "票种",
+                    "状态",
+                    "报名时间",
+                    "签到时间",
+                )
             )
             for registration in self.registrations.list_for_event(event_id):
                 user = users[registration.user_id]
@@ -116,6 +154,7 @@ class StatisticsService:
                         user.student_id,
                         user.username,
                         user.name,
+                        sessions[registration.session_id],
                         tickets[registration.ticket_type_id],
                         registration.status.value,
                         registration.registered_at.isoformat(),

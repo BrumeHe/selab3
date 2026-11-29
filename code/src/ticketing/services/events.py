@@ -11,16 +11,25 @@ from ticketing.errors import (
     PermissionDeniedError,
     ValidationError,
 )
-from ticketing.models.entities import Category, Event, TicketType, User
+from ticketing.models.entities import (
+    Category,
+    Event,
+    EventSession,
+    Registration,
+    TicketType,
+    User,
+)
 from ticketing.models.enums import (
     EventStatus,
     NotificationType,
     RegistrationStatus,
     Role,
+    SessionStatus,
 )
 from ticketing.repositories.events import (
     CategoryRepository,
     EventRepository,
+    EventSessionRepository,
     EventStaffRepository,
     TicketTypeRepository,
 )
@@ -37,6 +46,16 @@ class TicketTypeInput:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionInput:
+    name: str
+    start_time: datetime
+    end_time: datetime
+    location: str
+    registration_deadline: datetime
+    ticket_types: tuple[TicketTypeInput, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class EventInput:
     category_id: int
     title: str
@@ -47,6 +66,7 @@ class EventInput:
     description: str
     contact: str
     ticket_types: tuple[TicketTypeInput, ...]
+    sessions: tuple[SessionInput, ...] = ()
 
 
 class CategoryService:
@@ -95,6 +115,7 @@ class EventService:
         self.clock = clock
         self.access = AccessControl(database)
         self.events = EventRepository(database)
+        self.sessions = EventSessionRepository(database)
         self.categories = CategoryRepository(database)
         self.ticket_types = TicketTypeRepository(database)
         self.staff = EventStaffRepository(database)
@@ -106,15 +127,17 @@ class EventService:
     def create_event(self, actor_id: int, data: EventInput) -> Event:
         self.access.require_role(actor_id, Role.ORGANIZER)
         data = self._validate_data(data)
+        session_inputs = self._session_inputs(data)
+        summary = self._event_summary(session_inputs)
         now = self.clock()
         event = Event(
             organizer_id=actor_id,
             category_id=data.category_id,
             title=data.title,
-            start_time=data.start_time,
-            end_time=data.end_time,
-            location=data.location,
-            registration_deadline=data.registration_deadline,
+            start_time=summary.start_time,
+            end_time=summary.end_time,
+            location=summary.location,
+            registration_deadline=summary.registration_deadline,
             description=data.description,
             contact=data.contact,
             status=EventStatus.DRAFT,
@@ -122,14 +145,14 @@ class EventService:
             updated_at=now,
         )
         with self.database.transaction():
-            event = self.events.create(event)
-            self._create_ticket_types(event.event_id, data.ticket_types)
+            event = self.events.create(event, create_default_session=False)
+            self._create_sessions(event.event_id, session_inputs)
             self.audit.record(
                 actor_id,
                 "CREATE_EVENT",
                 "EVENT",
                 event.event_id,
-                "创建活动草稿",
+                f"创建活动草稿，包含 {len(session_inputs)} 个场次",
             )
         return event
 
@@ -138,28 +161,30 @@ class EventService:
         if event.status not in (EventStatus.DRAFT, EventStatus.REJECTED):
             raise ConflictError("只有草稿或已驳回活动可以编辑")
         data = self._validate_data(data)
+        session_inputs = self._session_inputs(data)
+        summary = self._event_summary(session_inputs)
         updated = replace(
             event,
             category_id=data.category_id,
             title=data.title,
-            start_time=data.start_time,
-            end_time=data.end_time,
-            location=data.location,
-            registration_deadline=data.registration_deadline,
+            start_time=summary.start_time,
+            end_time=summary.end_time,
+            location=summary.location,
+            registration_deadline=summary.registration_deadline,
             description=data.description,
             contact=data.contact,
             updated_at=self.clock(),
         )
         with self.database.transaction():
             self.events.update(updated)
-            self.ticket_types.delete_for_event(event_id)
-            self._create_ticket_types(event_id, data.ticket_types)
+            self.sessions.delete_for_event(event_id)
+            self._create_sessions(event_id, session_inputs)
             self.audit.record(
                 actor_id,
                 "UPDATE_EVENT",
                 "EVENT",
                 event_id,
-                "更新活动信息与票种",
+                "更新活动、场次与票种",
             )
         return updated
 
@@ -167,8 +192,16 @@ class EventService:
         event = self._get_owned_event(actor_id, event_id)
         if event.status not in (EventStatus.DRAFT, EventStatus.REJECTED):
             raise ConflictError("当前活动状态不能提交审核")
-        if not self.ticket_types.list_for_event(event_id):
-            raise ValidationError("活动至少需要一个票种")
+        sessions = [
+            session
+            for session in self.sessions.list_for_event(event_id)
+            if session.status is SessionStatus.SCHEDULED
+        ]
+        if not sessions:
+            raise ValidationError("活动至少需要一个有效场次")
+        for session in sessions:
+            if not self.ticket_types.list_for_session(session.session_id):
+                raise ValidationError(f"场次“{session.name}”至少需要一个票种")
         submitted = replace(
             event,
             status=EventStatus.PENDING_REVIEW,
@@ -181,7 +214,7 @@ class EventService:
             "SUBMIT_EVENT_REVIEW",
             "EVENT",
             event_id,
-            "提交活动审核",
+            f"提交活动审核，包含 {len(sessions)} 个场次",
         )
         return submitted
 
@@ -225,6 +258,52 @@ class EventService:
             )
         return reviewed
 
+    def cancel_session(
+        self,
+        actor_id: int,
+        session_id: int,
+        reason: str,
+    ) -> EventSession:
+        actor = self.access.get_active_user(actor_id)
+        session = self.get_session(session_id)
+        event = self._get_event(session.event_id)
+        self._check_event_manager(actor, event)
+        if session.status is not SessionStatus.SCHEDULED:
+            raise ConflictError("当前场次已取消或结束")
+        if event.status in (EventStatus.CANCELLED, EventStatus.ENDED):
+            raise ConflictError("活动已取消或结束")
+        reason = reason.strip()
+        if not reason:
+            raise ValidationError("取消场次必须填写原因")
+
+        cancelled = replace(session, status=SessionStatus.CANCELLED)
+        with self.database.transaction(immediate=True):
+            self.sessions.update(cancelled)
+            if event.status is EventStatus.PUBLISHED:
+                self._cancel_registrations(
+                    self.registrations.list_for_session(session_id),
+                    event.title,
+                    session.name,
+                )
+                remaining = self.sessions.list_for_event(event.event_id)
+                if all(item.status is SessionStatus.CANCELLED for item in remaining):
+                    self.events.update(
+                        replace(
+                            event,
+                            status=EventStatus.CANCELLED,
+                            review_comment=reason,
+                            updated_at=self.clock(),
+                        )
+                    )
+            self.audit.record(
+                actor_id,
+                "CANCEL_SESSION",
+                "SESSION",
+                session_id,
+                reason,
+            )
+        return cancelled
+
     def cancel_event(self, actor_id: int, event_id: int, reason: str) -> Event:
         actor = self.access.get_active_user(actor_id)
         event = self._get_event(event_id)
@@ -250,10 +329,18 @@ class EventService:
             review_comment=reason,
             updated_at=self.clock(),
         )
-        with self.database.transaction():
+        with self.database.transaction(immediate=True):
             self.events.update(cancelled)
+            for session in self.sessions.list_for_event(event_id):
+                if session.status is SessionStatus.SCHEDULED:
+                    self.sessions.update(
+                        replace(session, status=SessionStatus.CANCELLED)
+                    )
             if event.status is EventStatus.PUBLISHED:
-                self._cancel_published_registrations(event)
+                self._cancel_registrations(
+                    self.registrations.list_for_event(event_id),
+                    event.title,
+                )
             self.audit.record(
                 actor_id,
                 "CANCEL_EVENT",
@@ -266,13 +353,17 @@ class EventService:
     def end_due_events(self) -> list[Event]:
         now = self.clock()
         ended_events: list[Event] = []
-        for event in self.events.list_by_status(EventStatus.PUBLISHED):
-            if event.end_time > now:
+        for session in self.sessions.list_by_status(SessionStatus.SCHEDULED):
+            if session.end_time > now:
                 continue
-            ended = replace(event, status=EventStatus.ENDED, updated_at=now)
+            event = self.events.get_by_id(session.event_id)
+            if event is None or event.status is not EventStatus.PUBLISHED:
+                continue
             with self.database.transaction(immediate=True):
-                self.events.update(ended)
-                for registration in self.registrations.list_for_event(event.event_id):
+                self.sessions.update(replace(session, status=SessionStatus.ENDED))
+                for registration in self.registrations.list_for_session(
+                    session.session_id
+                ):
                     if registration.status is RegistrationStatus.CONFIRMED:
                         updated = replace(
                             registration,
@@ -289,12 +380,30 @@ class EventService:
                     self.registrations.update(updated)
                 self.audit.record(
                     None,
-                    "END_EVENT",
-                    "EVENT",
-                    event.event_id,
-                    "活动到达结束时间，自动结束",
+                    "END_SESSION",
+                    "SESSION",
+                    session.session_id,
+                    "场次到达结束时间，自动结束",
                 )
-            ended_events.append(ended)
+                all_sessions = self.sessions.list_for_event(event.event_id)
+                if all(
+                    item.status in (SessionStatus.ENDED, SessionStatus.CANCELLED)
+                    for item in all_sessions
+                ) and any(item.status is SessionStatus.ENDED for item in all_sessions):
+                    ended = replace(
+                        event,
+                        status=EventStatus.ENDED,
+                        updated_at=now,
+                    )
+                    self.events.update(ended)
+                    self.audit.record(
+                        None,
+                        "END_EVENT",
+                        "EVENT",
+                        event.event_id,
+                        "全部场次已结束或取消，活动自动结束",
+                    )
+                    ended_events.append(ended)
         return ended_events
 
     def assign_staff(self, actor_id: int, event_id: int, user_id: int) -> None:
@@ -328,9 +437,23 @@ class EventService:
     def get_event(self, event_id: int) -> Event:
         return self._get_event(event_id)
 
+    def get_session(self, session_id: int) -> EventSession:
+        session = self.sessions.get_by_id(session_id)
+        if session is None:
+            raise NotFoundError("活动场次不存在")
+        return session
+
+    def list_sessions(self, event_id: int) -> list[EventSession]:
+        self._get_event(event_id)
+        return self.sessions.list_for_event(event_id)
+
     def list_ticket_types(self, event_id: int) -> list[TicketType]:
         self._get_event(event_id)
         return self.ticket_types.list_for_event(event_id)
+
+    def list_ticket_types_for_session(self, session_id: int) -> list[TicketType]:
+        self.get_session(session_id)
+        return self.ticket_types.list_for_session(session_id)
 
     def list_published(self) -> list[Event]:
         return self.events.list_by_status(EventStatus.PUBLISHED)
@@ -375,6 +498,13 @@ class EventService:
             raise PermissionDeniedError("只能管理自己组织的活动")
         return event
 
+    @staticmethod
+    def _check_event_manager(actor: User, event: Event) -> None:
+        is_admin = Role.ADMIN in actor.roles
+        is_owner = Role.ORGANIZER in actor.roles and event.organizer_id == actor.user_id
+        if not is_admin and not is_owner:
+            raise PermissionDeniedError("只能管理自己组织的活动")
+
     def _validate_data(self, data: EventInput) -> EventInput:
         cleaned = EventInput(
             category_id=data.category_id,
@@ -385,59 +515,125 @@ class EventService:
             registration_deadline=data.registration_deadline,
             description=data.description.strip(),
             contact=data.contact.strip(),
-            ticket_types=tuple(
-                TicketTypeInput(ticket.name.strip(), ticket.capacity)
-                for ticket in data.ticket_types
+            ticket_types=self._clean_tickets(data.ticket_types),
+            sessions=tuple(
+                self._validate_session(session) for session in data.sessions
             ),
         )
-        if not all(
-            (
-                cleaned.title,
-                cleaned.location,
-                cleaned.description,
-                cleaned.contact,
-            )
-        ):
-            raise ValidationError("活动标题、地点、简介和联系方式不能为空")
-        times = (cleaned.start_time, cleaned.end_time, cleaned.registration_deadline)
-        if any(value.utcoffset() is None for value in times):
-            raise ValidationError("活动时间必须包含时区")
-        if cleaned.start_time >= cleaned.end_time:
-            raise ValidationError("活动开始时间必须早于结束时间")
-        if cleaned.registration_deadline > cleaned.start_time:
-            raise ValidationError("报名截止时间不能晚于活动开始时间")
+        if not all((cleaned.title, cleaned.description, cleaned.contact)):
+            raise ValidationError("活动标题、简介和联系方式不能为空")
         category = self.categories.get_by_id(cleaned.category_id)
         if category is None:
             raise NotFoundError("活动分类不存在")
         if not category.enabled:
             raise ValidationError("已停用分类不能用于活动")
+        if not cleaned.sessions:
+            self._validate_session(self._legacy_session(cleaned))
+        if cleaned.sessions:
+            names = [session.name.casefold() for session in cleaned.sessions]
+            if len(set(names)) != len(names):
+                raise ValidationError("同一活动的场次名称不能重复")
+        return cleaned
+
+    def _validate_session(self, session: SessionInput) -> SessionInput:
+        cleaned = SessionInput(
+            name=session.name.strip(),
+            start_time=session.start_time,
+            end_time=session.end_time,
+            location=session.location.strip(),
+            registration_deadline=session.registration_deadline,
+            ticket_types=self._clean_tickets(session.ticket_types),
+        )
+        if not cleaned.name or not cleaned.location:
+            raise ValidationError("场次名称和地点不能为空")
+        times = (cleaned.start_time, cleaned.end_time, cleaned.registration_deadline)
+        if any(value.utcoffset() is None for value in times):
+            raise ValidationError("场次时间必须包含时区")
+        if cleaned.start_time >= cleaned.end_time:
+            raise ValidationError("场次开始时间必须早于结束时间")
+        if cleaned.registration_deadline > cleaned.start_time:
+            raise ValidationError("报名截止时间不能晚于场次开始时间")
         if not cleaned.ticket_types:
-            raise ValidationError("活动至少需要一个票种")
+            raise ValidationError(f"场次“{cleaned.name}”至少需要一个票种")
         names = [ticket.name.casefold() for ticket in cleaned.ticket_types]
-        if any(not name for name in names):
-            raise ValidationError("票种名称不能为空")
         if len(set(names)) != len(names):
-            raise ValidationError("同一活动的票种名称不能重复")
-        if any(ticket.capacity <= 0 for ticket in cleaned.ticket_types):
+            raise ValidationError(f"场次“{cleaned.name}”的票种名称不能重复")
+        return cleaned
+
+    @staticmethod
+    def _clean_tickets(
+        tickets: tuple[TicketTypeInput, ...],
+    ) -> tuple[TicketTypeInput, ...]:
+        cleaned = tuple(
+            TicketTypeInput(ticket.name.strip(), ticket.capacity) for ticket in tickets
+        )
+        if any(not ticket.name for ticket in cleaned):
+            raise ValidationError("票种名称不能为空")
+        if any(ticket.capacity <= 0 for ticket in cleaned):
             raise ValidationError("票种容量必须为正整数")
         return cleaned
 
-    def _create_ticket_types(
+    def _session_inputs(self, data: EventInput) -> tuple[SessionInput, ...]:
+        return data.sessions or (self._legacy_session(data),)
+
+    @staticmethod
+    def _legacy_session(data: EventInput) -> SessionInput:
+        return SessionInput(
+            name="默认场次",
+            start_time=data.start_time,
+            end_time=data.end_time,
+            location=data.location,
+            registration_deadline=data.registration_deadline,
+            ticket_types=data.ticket_types,
+        )
+
+    @staticmethod
+    def _event_summary(sessions: tuple[SessionInput, ...]) -> SessionInput:
+        first = min(sessions, key=lambda session: session.start_time)
+        return SessionInput(
+            name=first.name,
+            start_time=first.start_time,
+            end_time=max(session.end_time for session in sessions),
+            location=first.location,
+            registration_deadline=min(
+                session.registration_deadline for session in sessions
+            ),
+            ticket_types=first.ticket_types,
+        )
+
+    def _create_sessions(
         self,
         event_id: int,
-        inputs: tuple[TicketTypeInput, ...],
+        inputs: tuple[SessionInput, ...],
     ) -> None:
-        for ticket in inputs:
-            self.ticket_types.create(
-                TicketType(
+        for session_input in inputs:
+            session = self.sessions.create(
+                EventSession(
                     event_id=event_id,
-                    name=ticket.name,
-                    capacity=ticket.capacity,
+                    name=session_input.name,
+                    start_time=session_input.start_time,
+                    end_time=session_input.end_time,
+                    location=session_input.location,
+                    registration_deadline=session_input.registration_deadline,
                 )
             )
+            for ticket in session_input.ticket_types:
+                self.ticket_types.create(
+                    TicketType(
+                        event_id=event_id,
+                        session_id=session.session_id,
+                        name=ticket.name,
+                        capacity=ticket.capacity,
+                    )
+                )
 
-    def _cancel_published_registrations(self, event: Event) -> None:
-        for registration in self.registrations.list_for_event(event.event_id):
+    def _cancel_registrations(
+        self,
+        registrations: list[Registration],
+        event_title: str,
+        session_name: str | None = None,
+    ) -> None:
+        for registration in registrations:
             if registration.status not in (
                 RegistrationStatus.CONFIRMED,
                 RegistrationStatus.WAITLISTED,
@@ -450,9 +646,10 @@ class EventService:
                     queue_position=None,
                 )
             )
+            session_text = f"（{session_name}）" if session_name else ""
             self.notifications.send(
                 registration.user_id,
                 NotificationType.EVENT_CANCELLED,
-                f"活动《{event.title}》已取消，你的报名或候补已取消",
-                str(event.event_id),
+                f"活动《{event_title}》{session_text}已取消，你的报名或候补已取消",
+                str(registration.event_id),
             )

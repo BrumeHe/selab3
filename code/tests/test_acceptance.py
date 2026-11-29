@@ -135,7 +135,7 @@ def test_complete_cross_role_business_flow(
     with output.open(encoding="utf-8", newline="") as exported:
         rows = list(csv.reader(exported))
     assert len(rows) == 4
-    assert {row[4] for row in rows[1:]} == {
+    assert {row[5] for row in rows[1:]} == {
         RegistrationStatus.CANCELLED.value,
         RegistrationStatus.CONFIRMED.value,
         RegistrationStatus.CHECKED_IN.value,

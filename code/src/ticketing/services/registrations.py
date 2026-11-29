@@ -17,9 +17,11 @@ from ticketing.models.enums import (
     NotificationType,
     RegistrationStatus,
     Role,
+    SessionStatus,
 )
 from ticketing.repositories.events import (
     EventRepository,
+    EventSessionRepository,
     EventStaffRepository,
     TicketTypeRepository,
 )
@@ -41,6 +43,7 @@ class RegistrationService:
         self.clock = clock
         self.access = AccessControl(database)
         self.events = EventRepository(database)
+        self.sessions = EventSessionRepository(database)
         self.ticket_types = TicketTypeRepository(database)
         self.registrations = RegistrationRepository(database)
         self.check_in_tickets = CheckInTicketRepository(database)
@@ -87,6 +90,9 @@ class RegistrationService:
         ticket_type = self.ticket_types.get_by_id(ticket_type_id)
         if ticket_type is None:
             raise NotFoundError("票种不存在")
+        session = self.sessions.get_by_id(ticket_type.session_id)
+        if session is None:
+            raise NotFoundError("活动场次不存在")
         event = self.events.get_by_id(ticket_type.event_id)
         if event is None:
             raise NotFoundError("活动不存在")
@@ -95,22 +101,25 @@ class RegistrationService:
         now = self.clock()
         if event.status is not EventStatus.PUBLISHED:
             raise ConflictError("活动尚未发布或已停止报名")
-        if now >= event.registration_deadline or now >= event.end_time:
-            raise ConflictError("活动报名已截止")
+        if session.status is not SessionStatus.SCHEDULED:
+            raise ConflictError("该场次已取消或结束")
+        if now >= session.registration_deadline or now >= session.end_time:
+            raise ConflictError("该场次报名已截止")
         if (
-            self.registrations.find_current_for_user_event(
+            self.registrations.find_current_for_user_session(
                 actor_id,
-                event.event_id,
+                session.session_id,
             )
             is not None
         ):
-            raise ConflictError("你已报名或候补该活动，不能重复报名")
+            raise ConflictError("你已报名或候补该场次，不能重复报名")
 
         if self.ticket_types.try_occupy_slot(ticket_type_id):
             registration = self.registrations.create(
                 Registration(
                     user_id=actor_id,
                     event_id=event.event_id,
+                    session_id=session.session_id,
                     ticket_type_id=ticket_type_id,
                     status=RegistrationStatus.CONFIRMED,
                     registered_at=now,
@@ -130,6 +139,7 @@ class RegistrationService:
                 Registration(
                     user_id=actor_id,
                     event_id=event.event_id,
+                    session_id=session.session_id,
                     ticket_type_id=ticket_type_id,
                     status=RegistrationStatus.WAITLISTED,
                     queue_position=self.registrations.next_queue_position(

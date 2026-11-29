@@ -60,7 +60,12 @@ class EventRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create(self, event: Event) -> Event:
+    def create(
+        self,
+        event: Event,
+        *,
+        create_default_session: bool = True,
+    ) -> Event:
         cursor = self.database.connection.execute(
             """
             INSERT INTO events (
@@ -86,26 +91,27 @@ class EventRepository:
             ),
         )
         event_id = int(cursor.lastrowid)
-        session_status = {
-            EventStatus.CANCELLED: SessionStatus.CANCELLED,
-            EventStatus.ENDED: SessionStatus.ENDED,
-        }.get(event.status, SessionStatus.SCHEDULED)
-        self.database.connection.execute(
-            """
-            INSERT INTO event_sessions (
-                event_id, name, start_time, end_time, location,
-                registration_deadline, status
-            ) VALUES (?, '默认场次', ?, ?, ?, ?, ?)
-            """,
-            (
-                event_id,
-                event.start_time.isoformat(),
-                event.end_time.isoformat(),
-                event.location,
-                event.registration_deadline.isoformat(),
-                session_status.value,
-            ),
-        )
+        if create_default_session:
+            session_status = {
+                EventStatus.CANCELLED: SessionStatus.CANCELLED,
+                EventStatus.ENDED: SessionStatus.ENDED,
+            }.get(event.status, SessionStatus.SCHEDULED)
+            self.database.connection.execute(
+                """
+                INSERT INTO event_sessions (
+                    event_id, name, start_time, end_time, location,
+                    registration_deadline, status
+                ) VALUES (?, '默认场次', ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    event.start_time.isoformat(),
+                    event.end_time.isoformat(),
+                    event.location,
+                    event.registration_deadline.isoformat(),
+                    session_status.value,
+                ),
+            )
         return replace(event, event_id=event_id)
 
     def get_by_id(self, event_id: int) -> Event | None:
@@ -166,28 +172,6 @@ class EventRepository:
         )
         if cursor.rowcount == 0:
             raise LookupError("Event not found")
-        session_status = {
-            EventStatus.CANCELLED: SessionStatus.CANCELLED,
-            EventStatus.ENDED: SessionStatus.ENDED,
-        }.get(event.status, SessionStatus.SCHEDULED)
-        self.database.connection.execute(
-            """
-            UPDATE event_sessions SET
-                start_time = ?, end_time = ?, location = ?,
-                registration_deadline = ?, status = ?
-            WHERE session_id = (
-                SELECT MIN(session_id) FROM event_sessions WHERE event_id = ?
-            )
-            """,
-            (
-                event.start_time.isoformat(),
-                event.end_time.isoformat(),
-                event.location,
-                event.registration_deadline.isoformat(),
-                session_status.value,
-                event.event_id,
-            ),
-        )
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> Event:
@@ -249,6 +233,22 @@ class EventSessionRepository:
             (event_id,),
         ).fetchall()
         return [self._from_row(row) for row in rows]
+
+    def list_by_status(self, status: SessionStatus) -> list[EventSession]:
+        rows = self.database.connection.execute(
+            """
+            SELECT * FROM event_sessions
+            WHERE status = ? ORDER BY end_time, session_id
+            """,
+            (status.value,),
+        ).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def delete_for_event(self, event_id: int) -> None:
+        self.database.connection.execute(
+            "DELETE FROM event_sessions WHERE event_id = ?",
+            (event_id,),
+        )
 
     def update(self, session: EventSession) -> None:
         if session.session_id is None:

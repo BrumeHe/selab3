@@ -347,8 +347,17 @@ def test_statistics_csv_export_and_admin_queries(
     with output.open(encoding="utf-8", newline="") as exported:
         rows = list(csv.reader(exported))
     assert len(rows) == 5
-    assert rows[0] == ["学号", "用户名", "姓名", "票种", "状态", "报名时间", "签到时间"]
-    assert rows[1][4] == RegistrationStatus.CHECKED_IN.value
+    assert rows[0] == [
+        "学号",
+        "用户名",
+        "姓名",
+        "场次",
+        "票种",
+        "状态",
+        "报名时间",
+        "签到时间",
+    ]
+    assert rows[1][5] == RegistrationStatus.CHECKED_IN.value
 
     platform = core.statistics.platform_statistics(admin.user_id)
     assert platform.user_count == 8
