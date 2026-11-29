@@ -28,7 +28,7 @@ from ticketing.context import ApplicationContext
 from ticketing.errors import TicketingError, ValidationError
 from ticketing.models.entities import Event
 from ticketing.models.enums import EventStatus
-from ticketing.services.events import EventInput, TicketTypeInput
+from ticketing.services.events import EventInput, SessionInput, TicketTypeInput
 from ticketing.ui.common import (
     EVENT_STATUS_TEXT,
     format_datetime,
@@ -56,6 +56,96 @@ class OrganizerPage(QTabWidget):
         self.currentWidget().refresh()
 
 
+class SessionEditor(Card):
+    def __init__(self) -> None:
+        super().__init__()
+        header = QHBoxLayout()
+        header.addWidget(QLabel("场次设置"))
+        header.addStretch()
+        self.layout.addLayout(header)
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        self.name = QLineEdit("默认场次")
+        self.location = QLineEdit()
+        self.start_time = self._datetime_editor(now + timedelta(days=2))
+        self.end_time = self._datetime_editor(now + timedelta(days=2, hours=2))
+        self.deadline = self._datetime_editor(now + timedelta(days=1))
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.addRow("场次名称 *", self.name)
+        form.addRow("开始时间 *", self.start_time)
+        form.addRow("结束时间 *", self.end_time)
+        form.addRow("活动地点 *", self.location)
+        form.addRow("报名截止 *", self.deadline)
+        self.layout.addLayout(form)
+        self.layout.addWidget(QLabel("该场次的票种与容量"))
+        self.ticket_table = make_table(("票种名称", "容量"))
+        self.ticket_table.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
+        self.ticket_table.setMaximumHeight(150)
+        self.layout.addWidget(self.ticket_table)
+        buttons = QHBoxLayout()
+        add = QPushButton("添加票种")
+        add.clicked.connect(self._add_ticket)
+        remove = QPushButton("移除票种")
+        remove.clicked.connect(self._remove_ticket)
+        buttons.addWidget(add)
+        buttons.addWidget(remove)
+        buttons.addStretch()
+        self.layout.addLayout(buttons)
+        self.add_ticket()
+
+    @staticmethod
+    def _datetime_editor(value: datetime) -> QDateTimeEdit:
+        editor = QDateTimeEdit()
+        editor.setDisplayFormat("yyyy-MM-dd HH:mm")
+        editor.setCalendarPopup(True)
+        set_editor_datetime(editor, value)
+        return editor
+
+    def _add_ticket(self) -> None:
+        self.add_ticket()
+
+    def add_ticket(self, name: str = "普通票", capacity: int = 100) -> None:
+        row = self.ticket_table.rowCount()
+        self.ticket_table.insertRow(row)
+        self.ticket_table.setItem(row, 0, QTableWidgetItem(name))
+        editor = QSpinBox()
+        editor.setRange(1, 1000000)
+        editor.setValue(capacity)
+        self.ticket_table.setCellWidget(row, 1, editor)
+
+    def _remove_ticket(self) -> None:
+        row = self.ticket_table.currentRow()
+        if row >= 0:
+            self.ticket_table.removeRow(row)
+
+    def load(self, session: SessionInput, tickets: list[TicketTypeInput]) -> None:
+        self.name.setText(session.name)
+        self.location.setText(session.location)
+        set_editor_datetime(self.start_time, session.start_time)
+        set_editor_datetime(self.end_time, session.end_time)
+        set_editor_datetime(self.deadline, session.registration_deadline)
+        self.ticket_table.setRowCount(0)
+        for ticket in tickets:
+            self.add_ticket(ticket.name, ticket.capacity)
+
+    def to_input(self) -> SessionInput:
+        tickets = []
+        for row in range(self.ticket_table.rowCount()):
+            name_item = self.ticket_table.item(row, 0)
+            capacity_editor = self.ticket_table.cellWidget(row, 1)
+            if name_item is None or not isinstance(capacity_editor, QSpinBox):
+                raise ValidationError("票种信息不完整")
+            tickets.append(TicketTypeInput(name_item.text(), capacity_editor.value()))
+        return SessionInput(
+            name=self.name.text(),
+            start_time=utc_from_editor(self.start_time),
+            end_time=utc_from_editor(self.end_time),
+            location=self.location.text(),
+            registration_deadline=utc_from_editor(self.deadline),
+            ticket_types=tuple(tickets),
+        )
+
+
 class EventEditorDialog(QDialog):
     def __init__(
         self,
@@ -65,66 +155,56 @@ class EventEditorDialog(QDialog):
         super().__init__()
         self.context = context
         self.event_id = event_id
+        self.session_editors: list[SessionEditor] = []
         self.setWindowTitle("编辑活动" if event_id else "创建活动")
-        self.resize(760, 780)
+        self.resize(800, 820)
         outer = QVBoxLayout(self)
         outer.setSpacing(14)
         outer.addWidget(
             PageHeader(
                 "编辑活动" if event_id else "创建活动",
-                "按分组填写信息，保存后活动进入草稿状态",
+                "活动可包含多个场次，每个场次独立设置时间、地点和票种",
             )
         )
         self.category = QComboBox()
         for category in context.categories.list_all(enabled_only=True):
             self.category.addItem(category.name, category.category_id)
         self.title = QLineEdit()
-        self.location = QLineEdit()
         self.contact = QLineEdit()
-        self.start_time = self._datetime_editor()
-        self.end_time = self._datetime_editor()
-        self.deadline = self._datetime_editor()
         self.description = QPlainTextEdit()
+        self.description.setMaximumHeight(100)
 
         basic_card = Card()
-        basic_card.layout.addWidget(QLabel("基本信息"))
-        basic_form = QFormLayout()
-        basic_form.setSpacing(12)
-        basic_form.addRow("活动名称 *", self.title)
-        basic_form.addRow("分类 *", self.category)
-        basic_form.addRow("联系方式 *", self.contact)
-        basic_form.addRow("活动简介 *", self.description)
-        basic_card.layout.addLayout(basic_form)
+        basic_card.layout.addWidget(QLabel("活动基本信息"))
+        form = QFormLayout()
+        form.addRow("活动名称 *", self.title)
+        form.addRow("分类 *", self.category)
+        form.addRow("联系方式 *", self.contact)
+        form.addRow("活动简介 *", self.description)
+        basic_card.layout.addLayout(form)
         outer.addWidget(basic_card)
 
-        time_card = Card()
-        time_card.layout.addWidget(QLabel("时间地点"))
-        time_form = QFormLayout()
-        time_form.setSpacing(12)
-        time_form.addRow("开始时间 *", self.start_time)
-        time_form.addRow("结束时间 *", self.end_time)
-        time_form.addRow("活动地点 *", self.location)
-        time_form.addRow("报名截止 *", self.deadline)
-        time_card.layout.addLayout(time_form)
-        outer.addWidget(time_card)
-
-        ticket_card = Card()
-        ticket_card.layout.addWidget(QLabel("票种与容量"))
-        self.ticket_table = make_table(("票种名称", "容量"))
-        self.ticket_table.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
-        self.ticket_table.setMaximumHeight(180)
-        ticket_card.layout.addWidget(self.ticket_table)
-        ticket_buttons = QHBoxLayout()
-        add_ticket = QPushButton("添加票种")
-        add_ticket.clicked.connect(self._add_ticket)
-        remove_ticket = QPushButton("移除票种")
-        remove_ticket.setProperty("variant", "danger")
-        remove_ticket.clicked.connect(self._remove_ticket)
-        ticket_buttons.addWidget(add_ticket)
-        ticket_buttons.addWidget(remove_ticket)
-        ticket_buttons.addStretch()
-        ticket_card.layout.addLayout(ticket_buttons)
-        outer.addWidget(ticket_card)
+        sessions_card = Card()
+        header = QHBoxLayout()
+        header.addWidget(QLabel("场次列表"))
+        header.addStretch()
+        remove_session = QPushButton("移除最后场次")
+        remove_session.setProperty("variant", "danger")
+        remove_session.clicked.connect(self._remove_last_session)
+        header.addWidget(remove_session)
+        add_session = QPushButton("添加场次")
+        add_session.setProperty("variant", "primary")
+        add_session.clicked.connect(self._add_session)
+        header.addWidget(add_session)
+        sessions_card.layout.addLayout(header)
+        self.sessions_scroll = QScrollArea()
+        self.sessions_scroll.setWidgetResizable(True)
+        self.sessions_container = QWidget()
+        self.sessions_layout = QVBoxLayout(self.sessions_container)
+        self.sessions_layout.setSpacing(12)
+        self.sessions_scroll.setWidget(self.sessions_container)
+        sessions_card.layout.addWidget(self.sessions_scroll)
+        outer.addWidget(sessions_card, stretch=1)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -141,19 +221,34 @@ class EventEditorDialog(QDialog):
         else:
             self._load_event()
 
-    @staticmethod
-    def _datetime_editor() -> QDateTimeEdit:
-        editor = QDateTimeEdit()
-        editor.setDisplayFormat("yyyy-MM-dd HH:mm")
-        editor.setCalendarPopup(True)
-        return editor
-
     def _set_defaults(self) -> None:
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
-        set_editor_datetime(self.start_time, now + timedelta(days=2))
-        set_editor_datetime(self.end_time, now + timedelta(days=2, hours=2))
-        set_editor_datetime(self.deadline, now + timedelta(days=1))
-        self._add_ticket()
+        self._add_session()
+
+    def _add_session(self) -> None:
+        editor = SessionEditor()
+        self.session_editors.append(editor)
+        self.sessions_layout.addWidget(editor)
+        self._bind_legacy_aliases()
+
+    def _remove_last_session(self) -> None:
+        if len(self.session_editors) == 1:
+            show_error(self, ValidationError("活动至少保留一个场次"))
+            return
+        editor = self.session_editors.pop()
+        self.sessions_layout.removeWidget(editor)
+        editor.hide()
+        editor.deleteLater()
+        self._bind_legacy_aliases()
+
+    def _bind_legacy_aliases(self) -> None:
+        if not self.session_editors:
+            return
+        first = self.session_editors[0]
+        self.location = first.location
+        self.start_time = first.start_time
+        self.end_time = first.end_time
+        self.deadline = first.deadline
+        self.ticket_table = first.ticket_table
 
     def _load_event(self) -> None:
         event = self.context.events.get_event(self.event_id)
@@ -161,53 +256,57 @@ class EventEditorDialog(QDialog):
         if index >= 0:
             self.category.setCurrentIndex(index)
         self.title.setText(event.title)
-        self.location.setText(event.location)
         self.contact.setText(event.contact)
-        set_editor_datetime(self.start_time, event.start_time)
-        set_editor_datetime(self.end_time, event.end_time)
-        set_editor_datetime(self.deadline, event.registration_deadline)
         self.description.setPlainText(event.description)
-        self.ticket_table.setRowCount(0)
-        for ticket in self.context.events.list_ticket_types(event.event_id):
-            self._add_ticket(ticket.name, ticket.capacity)
+        for session in self.context.events.list_sessions(event.event_id):
+            editor = SessionEditor()
+            tickets = [
+                TicketTypeInput(ticket.name, ticket.capacity)
+                for ticket in self.context.events.list_ticket_types_for_session(
+                    session.session_id
+                )
+            ]
+            editor.load(
+                SessionInput(
+                    name=session.name,
+                    start_time=session.start_time,
+                    end_time=session.end_time,
+                    location=session.location,
+                    registration_deadline=session.registration_deadline,
+                ),
+                tickets,
+            )
+            self.session_editors.append(editor)
+            self.sessions_layout.addWidget(editor)
+        self._bind_legacy_aliases()
 
     def _add_ticket(self, name: str = "普通票", capacity: int = 100) -> None:
-        row = self.ticket_table.rowCount()
-        self.ticket_table.insertRow(row)
-        self.ticket_table.setItem(row, 0, QTableWidgetItem(name))
-        capacity_editor = QSpinBox()
-        capacity_editor.setRange(1, 1000000)
-        capacity_editor.setValue(capacity)
-        self.ticket_table.setCellWidget(row, 1, capacity_editor)
+        if self.session_editors:
+            self.session_editors[0].add_ticket(name, capacity)
 
     def _remove_ticket(self) -> None:
-        row = self.ticket_table.currentRow()
-        if row >= 0:
-            self.ticket_table.removeRow(row)
+        if self.session_editors:
+            self.session_editors[0]._remove_ticket()
 
     def _save(self) -> None:
         try:
-            tickets = []
-            for row in range(self.ticket_table.rowCount()):
-                name_item = self.ticket_table.item(row, 0)
-                capacity_editor = self.ticket_table.cellWidget(row, 1)
-                if name_item is None or not isinstance(capacity_editor, QSpinBox):
-                    raise ValidationError("票种信息不完整")
-                tickets.append(
-                    TicketTypeInput(name_item.text(), capacity_editor.value())
-                )
+            sessions = tuple(editor.to_input() for editor in self.session_editors)
+            if not sessions:
+                raise ValidationError("活动至少需要一个场次")
             if self.category.currentData() is None:
                 raise ValidationError("请选择活动分类")
+            first = sessions[0]
             data = EventInput(
                 category_id=self.category.currentData(),
                 title=self.title.text(),
-                start_time=utc_from_editor(self.start_time),
-                end_time=utc_from_editor(self.end_time),
-                location=self.location.text(),
-                registration_deadline=utc_from_editor(self.deadline),
+                start_time=first.start_time,
+                end_time=max(session.end_time for session in sessions),
+                location=first.location,
+                registration_deadline=first.registration_deadline,
                 description=self.description.toPlainText(),
                 contact=self.contact.text(),
-                ticket_types=tuple(tickets),
+                ticket_types=(),
+                sessions=sessions,
             )
             if self.event_id is None:
                 event = self.context.events.create_event(self.context.user_id, data)
@@ -220,7 +319,7 @@ class EventEditorDialog(QDialog):
         except TicketingError as error:
             show_error(self, error)
             return
-        show_info(self, f"活动《{event.title}》已保存")
+        show_info(self, f"活动《{event.title}》及其 {len(sessions)} 个场次已保存")
         self.accept()
 
 
@@ -462,20 +561,24 @@ class StaffAndStatisticsPage(QWidget):
         ):
             self.metric_layout.addWidget(MetricCard(title, value, detail))
 
-        for ticket in statistics.tickets:
-            ticket_occupied = ticket.confirmed + ticket.checked_in + ticket.absent
-            row = QHBoxLayout()
-            label = QLabel(
-                f"{ticket.name}  {ticket_occupied}/{ticket.capacity} · "
-                f"签到 {ticket.checked_in} · 候补 {ticket.waitlisted}"
-            )
-            progress = QProgressBar()
-            progress.setRange(0, ticket.capacity)
-            progress.setValue(ticket_occupied)
-            progress.setFormat("%v / %m")
-            row.addWidget(label, stretch=1)
-            row.addWidget(progress, stretch=1)
-            self.progress_layout.addLayout(row)
+        for session in statistics.sessions:
+            session_label = QLabel(session.name)
+            session_label.setObjectName("sectionTitle")
+            self.progress_layout.addWidget(session_label)
+            for ticket in session.tickets:
+                ticket_occupied = ticket.confirmed + ticket.checked_in + ticket.absent
+                row = QHBoxLayout()
+                label = QLabel(
+                    f"{ticket.name}  {ticket_occupied}/{ticket.capacity} · "
+                    f"签到 {ticket.checked_in} · 候补 {ticket.waitlisted}"
+                )
+                progress = QProgressBar()
+                progress.setRange(0, ticket.capacity)
+                progress.setValue(ticket_occupied)
+                progress.setFormat("%v / %m")
+                row.addWidget(label, stretch=1)
+                row.addWidget(progress, stretch=1)
+                self.progress_layout.addLayout(row)
 
         self.staff_table.setRowCount(len(staff))
         for row, user in enumerate(staff):

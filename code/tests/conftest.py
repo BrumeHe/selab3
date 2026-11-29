@@ -1,3 +1,4 @@
+import gc
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,9 +16,11 @@ from ticketing.database import Database
 def qapp() -> Iterator[QApplication]:
     app = QApplication.instance() or QApplication([])
     yield app
+    gc.collect()
     app.processEvents()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
+    gc.collect()
     app.quit()
 
 

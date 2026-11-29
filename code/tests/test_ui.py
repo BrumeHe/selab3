@@ -214,3 +214,64 @@ def test_admin_split_review_pages_execute_real_reviews(
 
     events.close()
     applications.close()
+
+
+def test_multi_session_editor_participant_selector_and_admin_take_down(
+    qapp: QApplication,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ticketing.ui.admin import PublishedEventAdminPage
+
+    initialize_application(database)
+    context = ApplicationContext(database)
+    admin = context.auth.login("admin", "Admin123!")
+    organizer = create_user(context, "multi-editor", (Role.ORGANIZER,))
+    participant = create_user(context, "multi-participant", (Role.PARTICIPANT,))
+    context.current_user = organizer
+    monkeypatch.setattr("ticketing.ui.organizer.show_info", lambda *_: None)
+
+    editor = EventEditorDialog(context)
+    editor.title.setText("Multi-session UI Event")
+    editor.contact.setText("multi@example.com")
+    editor.description.setPlainText("Two sessions")
+    editor.session_editors[0].name.setText("Morning")
+    editor.session_editors[0].location.setText("Main Hall")
+    editor._add_session()
+    editor.session_editors[1].name.setText("Evening")
+    editor.session_editors[1].location.setText("Second Hall")
+    editor._save()
+
+    event = context.events.list_own(organizer.user_id)[0]
+    sessions = context.events.list_sessions(event.event_id)
+    assert [session.name for session in sessions] == ["Morning", "Evening"]
+    assert all(
+        len(context.events.list_ticket_types_for_session(session.session_id)) == 1
+        for session in sessions
+    )
+    context.events.submit_for_review(organizer.user_id, event.event_id)
+    context.events.review_event(
+        admin.user_id,
+        event.event_id,
+        approve=True,
+        comment="Approved",
+    )
+
+    context.current_user = participant
+    browse = BrowseEventsPage(context)
+    assert len(browse.cards) == 1
+    assert browse.cards[0].session_selector.count() == 2
+    browse.close()
+
+    context.current_user = admin
+    monkeypatch.setattr("ticketing.ui.admin.show_info", lambda *_: None)
+    monkeypatch.setattr(
+        "ticketing.ui.admin.QInputDialog.getMultiLineText",
+        lambda *_: ("Policy violation", True),
+    )
+    published = PublishedEventAdminPage(context)
+    assert published.table.rowCount() == 1
+    published._take_down()
+    assert context.events.get_event(event.event_id).status.value == "CANCELLED"
+    published.close()
+    editor.close()

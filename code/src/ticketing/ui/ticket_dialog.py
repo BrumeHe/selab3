@@ -28,10 +28,13 @@ class DynamicTicketDialog(QDialog):
         super().__init__()
         self.context = context
         self.registration = registration
-        self.activity = context.events.get_event(registration.event_id)
+        self.session = context.events.get_session(registration.session_id)
+        self.activity = context.events.get_event(self.session.event_id)
         self.ticket_type = next(
             ticket
-            for ticket in context.events.list_ticket_types(self.activity.event_id)
+            for ticket in context.events.list_ticket_types_for_session(
+                self.session.session_id
+            )
             if ticket.ticket_type_id == registration.ticket_type_id
         )
         self.setObjectName("ticketDialog")
@@ -60,7 +63,8 @@ class DynamicTicketDialog(QDialog):
         badge_row.addStretch()
         self.ticket_card.body.addLayout(badge_row)
         event_details = QLabel(
-            f"{format_datetime(self.activity.start_time)} · {self.activity.location}\n"
+            f"{self.session.name} · {format_datetime(self.session.start_time)}\n"
+            f"{self.session.location}\n"
             f"{context.current_user.name} · {context.current_user.student_id}"
         )
         event_details.setWordWrap(True)

@@ -1,6 +1,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -40,6 +41,7 @@ class AdminPage(QTabWidget):
         super().__init__()
         self.addTab(ApplicationReviewPage(context), "资质审核")
         self.addTab(EventReviewPage(context), "活动审核")
+        self.addTab(PublishedEventAdminPage(context), "发布与下架")
         self.addTab(CategoryAdminPage(context), "分类管理")
         self.addTab(UserAdminPage(context), "用户与账号")
         self.addTab(DashboardPage(context), "平台统计与日志")
@@ -228,18 +230,28 @@ class EventReviewPage(QWidget):
         if not 0 <= row < len(self.items):
             return
         event = self.items[row]
-        tickets = self.context.events.list_ticket_types(event.event_id)
+        sessions = self.context.events.list_sessions(event.event_id)
+        session_sections = []
+        for session in sessions:
+            tickets = self.context.events.list_ticket_types_for_session(
+                session.session_id
+            )
+            session_sections.append(
+                f"【{session.name}】\n"
+                f"时间：{format_datetime(session.start_time)} — "
+                f"{format_datetime(session.end_time)}\n"
+                f"地点：{session.location}\n"
+                f"报名截止：{format_datetime(session.registration_deadline)}\n"
+                + "\n".join(
+                    f"  {ticket.name}：{ticket.capacity} 人" for ticket in tickets
+                )
+            )
         self.detail_title.setText(event.title)
         self.detail.setPlainText(
             f"组织者 ID：{event.organizer_id}\n"
-            f"活动时间：{format_datetime(event.start_time)} — "
-            f"{format_datetime(event.end_time)}\n"
-            f"活动地点：{event.location}\n"
-            f"报名截止：{format_datetime(event.registration_deadline)}\n"
             f"联系方式：{event.contact}\n"
-            "候补规则：按票种容量的 50% 自动计算\n\n"
-            "票种与容量\n"
-            + "\n".join(f"{ticket.name}：{ticket.capacity} 人" for ticket in tickets)
+            "候补规则：按各场次票种容量的 50% 自动计算\n\n"
+            + "\n\n".join(session_sections)
             + f"\n\n活动简介\n{event.description}"
         )
 
@@ -259,6 +271,95 @@ class EventReviewPage(QWidget):
             return
         self.comment.clear()
         show_info(self, "活动审核已完成")
+        self.refresh()
+
+
+class PublishedEventAdminPage(QWidget):
+    def __init__(self, context: ApplicationContext) -> None:
+        super().__init__()
+        self.context = context
+        self.events: list[Event] = []
+        layout = QVBoxLayout(self)
+        layout.setSpacing(14)
+        layout.addWidget(
+            PageHeader("发布与下架", "强制下架将取消全部场次及相关报名并通知用户")
+        )
+        card = Card()
+        self.table = make_table(("ID", "活动", "组织者 ID", "场次", "开始时间"))
+        self.table.currentCellChanged.connect(self._show_detail)
+        card.layout.addWidget(self.table)
+        self.detail = QLabel("选择已发布活动查看场次")
+        self.detail.setObjectName("muted")
+        self.detail.setWordWrap(True)
+        card.layout.addWidget(self.detail)
+        controls = QHBoxLayout()
+        take_down = QPushButton("强制下架选中活动")
+        take_down.setProperty("variant", "danger")
+        take_down.clicked.connect(self._take_down)
+        refresh = QPushButton("刷新")
+        refresh.clicked.connect(self.refresh)
+        controls.addWidget(take_down)
+        controls.addWidget(refresh)
+        controls.addStretch()
+        card.layout.addLayout(controls)
+        layout.addWidget(card, stretch=1)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.events = self.context.events.list_published()
+        self.table.setRowCount(len(self.events))
+        for row, event in enumerate(self.events):
+            sessions = self.context.events.list_sessions(event.event_id)
+            for column, value in enumerate(
+                (
+                    event.event_id,
+                    event.title,
+                    event.organizer_id,
+                    len(sessions),
+                    format_datetime(event.start_time),
+                )
+            ):
+                set_cell(self.table, row, column, value)
+        if self.events:
+            self.table.selectRow(0)
+            self._show_detail(0, 0)
+        else:
+            self.detail.setText("当前没有已发布活动")
+
+    def _show_detail(self, row: int, *_: object) -> None:
+        if not 0 <= row < len(self.events):
+            return
+        event = self.events[row]
+        sessions = self.context.events.list_sessions(event.event_id)
+        self.detail.setText(
+            f"{event.title}\n"
+            + "；".join(
+                f"{session.name}（{format_datetime(session.start_time)}）"
+                for session in sessions
+            )
+        )
+
+    def _take_down(self) -> None:
+        event_id = selected_id(self.table)
+        if event_id is None:
+            return
+        reason, accepted = QInputDialog.getMultiLineText(
+            self,
+            "强制下架",
+            "请输入下架原因，操作将写入日志",
+        )
+        if not accepted:
+            return
+        try:
+            self.context.events.cancel_event(
+                self.context.user_id,
+                event_id,
+                reason,
+            )
+        except TicketingError as error:
+            show_error(self, error)
+            return
+        show_info(self, "活动已下架，全部场次与有效报名已处理")
         self.refresh()
 
 
