@@ -66,8 +66,7 @@ class Database:
                 self._connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                 self._connection.execute(f"RELEASE SAVEPOINT {savepoint}")
                 raise
-            else:
-                self._connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+            self._connection.execute(f"RELEASE SAVEPOINT {savepoint}")
             return
 
         self._connection.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
@@ -76,8 +75,7 @@ class Database:
         except BaseException:
             self._connection.rollback()
             raise
-        else:
-            self._connection.commit()
+        self._connection.commit()
 
     def close(self) -> None:
         self._connection.close()

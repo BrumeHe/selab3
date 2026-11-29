@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
@@ -86,7 +87,7 @@ class SessionEditor(Card):
         add = QPushButton("添加票种")
         add.clicked.connect(self._add_ticket)
         remove = QPushButton("移除票种")
-        remove.clicked.connect(self._remove_ticket)
+        remove.clicked.connect(self.remove_selected_ticket)
         buttons.addWidget(add)
         buttons.addWidget(remove)
         buttons.addStretch()
@@ -113,7 +114,7 @@ class SessionEditor(Card):
         editor.setValue(capacity)
         self.ticket_table.setCellWidget(row, 1, editor)
 
-    def _remove_ticket(self) -> None:
+    def remove_selected_ticket(self) -> None:
         row = self.ticket_table.currentRow()
         if row >= 0:
             self.ticket_table.removeRow(row)
@@ -228,7 +229,6 @@ class EventEditorDialog(QDialog):
         editor = SessionEditor()
         self.session_editors.append(editor)
         self.sessions_layout.addWidget(editor)
-        self._bind_legacy_aliases()
 
     def _remove_last_session(self) -> None:
         if len(self.session_editors) == 1:
@@ -238,17 +238,26 @@ class EventEditorDialog(QDialog):
         self.sessions_layout.removeWidget(editor)
         editor.hide()
         editor.deleteLater()
-        self._bind_legacy_aliases()
 
-    def _bind_legacy_aliases(self) -> None:
-        if not self.session_editors:
-            return
-        first = self.session_editors[0]
-        self.location = first.location
-        self.start_time = first.start_time
-        self.end_time = first.end_time
-        self.deadline = first.deadline
-        self.ticket_table = first.ticket_table
+    @property
+    def location(self) -> QLineEdit:
+        return self.session_editors[0].location
+
+    @property
+    def start_time(self) -> QDateTimeEdit:
+        return self.session_editors[0].start_time
+
+    @property
+    def end_time(self) -> QDateTimeEdit:
+        return self.session_editors[0].end_time
+
+    @property
+    def deadline(self) -> QDateTimeEdit:
+        return self.session_editors[0].deadline
+
+    @property
+    def ticket_table(self) -> QTableWidget:
+        return self.session_editors[0].ticket_table
 
     def _load_event(self) -> None:
         event = self.context.events.get_event(self.event_id)
@@ -278,15 +287,14 @@ class EventEditorDialog(QDialog):
             )
             self.session_editors.append(editor)
             self.sessions_layout.addWidget(editor)
-        self._bind_legacy_aliases()
 
     def _add_ticket(self, name: str = "普通票", capacity: int = 100) -> None:
         if self.session_editors:
             self.session_editors[0].add_ticket(name, capacity)
 
-    def _remove_ticket(self) -> None:
+    def remove_selected_ticket(self) -> None:
         if self.session_editors:
-            self.session_editors[0]._remove_ticket()
+            self.session_editors[0].remove_selected_ticket()
 
     def _save(self) -> None:
         try:
