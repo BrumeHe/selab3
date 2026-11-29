@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -13,7 +14,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidgetItem,
     QTabWidget,
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import (
 from ticketing.context import ApplicationContext
 from ticketing.errors import TicketingError, ValidationError
 from ticketing.models.entities import Event
+from ticketing.models.enums import EventStatus
 from ticketing.services.events import EventInput, TicketTypeInput
 from ticketing.ui.common import (
     EVENT_STATUS_TEXT,
@@ -36,6 +40,7 @@ from ticketing.ui.common import (
     show_info,
     utc_from_editor,
 )
+from ticketing.ui.widgets import Card, MetricCard, PageHeader, StatusBadge
 
 
 class OrganizerPage(QTabWidget):
@@ -44,7 +49,7 @@ class OrganizerPage(QTabWidget):
         self.events_page = OrganizerEventsPage(context)
         self.staff_page = StaffAndStatisticsPage(context)
         self.addTab(self.events_page, "我的活动")
-        self.addTab(self.staff_page, "检票人员、统计与导出")
+        self.addTab(self.staff_page, "数据统计与检票管理")
         self.currentChanged.connect(self.refresh)
 
     def refresh(self, *_: object) -> None:
@@ -61,9 +66,15 @@ class EventEditorDialog(QDialog):
         self.context = context
         self.event_id = event_id
         self.setWindowTitle("编辑活动" if event_id else "创建活动")
-        self.resize(700, 700)
+        self.resize(760, 780)
         outer = QVBoxLayout(self)
-        form = QFormLayout()
+        outer.setSpacing(14)
+        outer.addWidget(
+            PageHeader(
+                "编辑活动" if event_id else "创建活动",
+                "按分组填写信息，保存后活动进入草稿状态",
+            )
+        )
         self.category = QComboBox()
         for category in context.categories.list_all(enabled_only=True):
             self.category.addItem(category.name, category.category_id)
@@ -74,32 +85,53 @@ class EventEditorDialog(QDialog):
         self.end_time = self._datetime_editor()
         self.deadline = self._datetime_editor()
         self.description = QPlainTextEdit()
-        form.addRow("分类", self.category)
-        form.addRow("标题", self.title)
-        form.addRow("地点", self.location)
-        form.addRow("联系方式", self.contact)
-        form.addRow("开始时间", self.start_time)
-        form.addRow("结束时间", self.end_time)
-        form.addRow("报名截止", self.deadline)
-        form.addRow("简介", self.description)
-        outer.addLayout(form)
 
-        outer.addWidget(QLabel("票种（名称与容量）"))
-        self.ticket_table = make_table(("名称", "容量"))
+        basic_card = Card()
+        basic_card.layout.addWidget(QLabel("基本信息"))
+        basic_form = QFormLayout()
+        basic_form.setSpacing(12)
+        basic_form.addRow("活动名称 *", self.title)
+        basic_form.addRow("分类 *", self.category)
+        basic_form.addRow("联系方式 *", self.contact)
+        basic_form.addRow("活动简介 *", self.description)
+        basic_card.layout.addLayout(basic_form)
+        outer.addWidget(basic_card)
+
+        time_card = Card()
+        time_card.layout.addWidget(QLabel("时间地点"))
+        time_form = QFormLayout()
+        time_form.setSpacing(12)
+        time_form.addRow("开始时间 *", self.start_time)
+        time_form.addRow("结束时间 *", self.end_time)
+        time_form.addRow("活动地点 *", self.location)
+        time_form.addRow("报名截止 *", self.deadline)
+        time_card.layout.addLayout(time_form)
+        outer.addWidget(time_card)
+
+        ticket_card = Card()
+        ticket_card.layout.addWidget(QLabel("票种与容量"))
+        self.ticket_table = make_table(("票种名称", "容量"))
         self.ticket_table.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
-        outer.addWidget(self.ticket_table)
+        self.ticket_table.setMaximumHeight(180)
+        ticket_card.layout.addWidget(self.ticket_table)
         ticket_buttons = QHBoxLayout()
         add_ticket = QPushButton("添加票种")
         add_ticket.clicked.connect(self._add_ticket)
         remove_ticket = QPushButton("移除票种")
+        remove_ticket.setProperty("variant", "danger")
         remove_ticket.clicked.connect(self._remove_ticket)
         ticket_buttons.addWidget(add_ticket)
         ticket_buttons.addWidget(remove_ticket)
-        outer.addLayout(ticket_buttons)
+        ticket_buttons.addStretch()
+        ticket_card.layout.addLayout(ticket_buttons)
+        outer.addWidget(ticket_card)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
             | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Save).setProperty(
+            "variant", "primary"
         )
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
@@ -198,23 +230,32 @@ class OrganizerEventsPage(QWidget):
         self.context = context
         self.events: list[Event] = []
         layout = QVBoxLayout(self)
+        layout.setSpacing(14)
+        layout.addWidget(PageHeader("我的活动", "管理草稿、审核进度和已发布活动"))
+        card = Card()
         self.table = make_table(("ID", "标题", "开始时间", "状态", "审核或取消意见"))
         self.table.currentCellChanged.connect(self._show_comment)
-        layout.addWidget(self.table)
+        card.layout.addWidget(self.table)
         self.comment = QLabel("选择活动后显示审核或取消意见")
+        self.comment.setObjectName("muted")
         self.comment.setWordWrap(True)
-        layout.addWidget(self.comment)
+        card.layout.addWidget(self.comment)
+        layout.addWidget(card, stretch=1)
+
         buttons = QHBoxLayout()
-        for text, handler in (
-            ("新建活动", self._create),
-            ("编辑", self._edit),
-            ("提交审核", self._submit),
-            ("取消活动", self._cancel),
-            ("刷新", self.refresh),
+        for text, handler, variant in (
+            ("新建活动", self._create, "primary"),
+            ("编辑", self._edit, "normal"),
+            ("提交审核", self._submit, "primary"),
+            ("取消活动", self._cancel, "danger"),
+            ("刷新", self.refresh, "normal"),
         ):
             button = QPushButton(text)
+            if variant != "normal":
+                button.setProperty("variant", variant)
             button.clicked.connect(handler)
             buttons.addWidget(button)
+        buttons.addStretch()
         layout.addLayout(buttons)
         self.refresh()
 
@@ -226,15 +267,22 @@ class OrganizerEventsPage(QWidget):
             return
         self.table.setRowCount(len(self.events))
         for row, event in enumerate(self.events):
-            values = (
-                event.event_id,
-                event.title,
-                format_datetime(event.start_time),
-                EVENT_STATUS_TEXT[event.status],
-                event.review_comment or "",
-            )
-            for column, value in enumerate(values):
+            for column, value in enumerate(
+                (event.event_id, event.title, format_datetime(event.start_time))
+            ):
                 set_cell(self.table, row, column, value)
+            tone = {
+                EventStatus.PUBLISHED: "success",
+                EventStatus.PENDING_REVIEW: "warning",
+                EventStatus.REJECTED: "danger",
+                EventStatus.CANCELLED: "neutral",
+            }.get(event.status, "neutral")
+            self.table.setCellWidget(
+                row,
+                3,
+                StatusBadge(EVENT_STATUS_TEXT[event.status], tone),
+            )
+            set_cell(self.table, row, 4, event.review_comment or "")
         if self.events:
             self.table.selectRow(0)
 
@@ -302,9 +350,18 @@ class StaffAndStatisticsPage(QWidget):
         super().__init__()
         self.context = context
         self.events: list[Event] = []
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setSpacing(14)
+        outer.addWidget(
+            PageHeader("数据统计与检票管理", "所有指标均来自当前活动的真实报名数据")
+        )
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setSpacing(14)
         selector = QHBoxLayout()
-        selector.addWidget(QLabel("选择活动"))
+        selector.addWidget(QLabel("当前活动"))
         self.event_selector = QComboBox()
         self.event_selector.currentIndexChanged.connect(self._load_selected)
         selector.addWidget(self.event_selector, stretch=1)
@@ -313,29 +370,41 @@ class StaffAndStatisticsPage(QWidget):
         selector.addWidget(refresh)
         layout.addLayout(selector)
 
-        layout.addWidget(QLabel("检票人员"))
+        self.metric_layout = QHBoxLayout()
+        self.metric_layout.setSpacing(12)
+        layout.addLayout(self.metric_layout)
+        progress_card = Card()
+        progress_card.layout.addWidget(QLabel("票种容量与签到结构"))
+        self.progress_layout = QVBoxLayout()
+        progress_card.layout.addLayout(self.progress_layout)
+        layout.addWidget(progress_card)
+
+        staff_card = Card()
+        staff_card.layout.addWidget(QLabel("检票人员"))
         self.staff_table = make_table(("ID", "学号", "用户名", "姓名"))
-        layout.addWidget(self.staff_table)
+        self.staff_table.setMaximumHeight(220)
+        staff_card.layout.addWidget(self.staff_table)
         staff_controls = QHBoxLayout()
         self.student_id = QLineEdit()
-        self.student_id.setPlaceholderText("输入用户学号")
+        self.student_id.setPlaceholderText("输入用户学号添加检票人员")
         assign = QPushButton("分配")
+        assign.setProperty("variant", "primary")
         assign.clicked.connect(self._assign)
         remove = QPushButton("移除选中人员")
+        remove.setProperty("variant", "danger")
         remove.clicked.connect(self._remove)
         staff_controls.addWidget(self.student_id)
         staff_controls.addWidget(assign)
         staff_controls.addWidget(remove)
-        layout.addLayout(staff_controls)
-
-        layout.addWidget(QLabel("报名统计"))
-        self.statistics_table = make_table(
-            ("票种", "容量", "成功", "候补", "签到", "缺席", "取消")
-        )
-        layout.addWidget(self.statistics_table)
+        staff_card.layout.addLayout(staff_controls)
+        layout.addWidget(staff_card)
         export = QPushButton("导出报名名单 CSV")
+        export.setProperty("variant", "primary")
         export.clicked.connect(self._export)
-        layout.addWidget(export)
+        layout.addWidget(export, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addStretch()
+        self.scroll.setWidget(content)
+        outer.addWidget(self.scroll, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
@@ -355,10 +424,11 @@ class StaffAndStatisticsPage(QWidget):
         return self.event_selector.currentData()
 
     def _load_selected(self, *_: object) -> None:
+        self._clear(self.metric_layout)
+        self._clear(self.progress_layout)
         event_id = self._selected_event_id()
         if event_id is None:
             self.staff_table.setRowCount(0)
-            self.statistics_table.setRowCount(0)
             return
         try:
             staff = self.context.events.list_staff(self.context.user_id, event_id)
@@ -369,25 +439,61 @@ class StaffAndStatisticsPage(QWidget):
         except TicketingError as error:
             show_error(self, error)
             return
+        capacity = sum(ticket.capacity for ticket in statistics.tickets)
+        occupied = sum(
+            ticket.confirmed + ticket.checked_in + ticket.absent
+            for ticket in statistics.tickets
+        )
+        checked_in = sum(ticket.checked_in for ticket in statistics.tickets)
+        waitlisted = sum(ticket.waitlisted for ticket in statistics.tickets)
+        for title, value, detail in (
+            ("总容量", str(capacity), "全部票种"),
+            (
+                "有效报名",
+                str(occupied),
+                f"容量占用 {occupied / capacity:.1%}" if capacity else "暂无票种",
+            ),
+            (
+                "已签到",
+                str(checked_in),
+                f"签到率 {checked_in / occupied:.1%}" if occupied else "暂无报名",
+            ),
+            ("候补中", str(waitlisted), "按队列自动递补"),
+        ):
+            self.metric_layout.addWidget(MetricCard(title, value, detail))
+
+        for ticket in statistics.tickets:
+            ticket_occupied = ticket.confirmed + ticket.checked_in + ticket.absent
+            row = QHBoxLayout()
+            label = QLabel(
+                f"{ticket.name}  {ticket_occupied}/{ticket.capacity} · "
+                f"签到 {ticket.checked_in} · 候补 {ticket.waitlisted}"
+            )
+            progress = QProgressBar()
+            progress.setRange(0, ticket.capacity)
+            progress.setValue(ticket_occupied)
+            progress.setFormat("%v / %m")
+            row.addWidget(label, stretch=1)
+            row.addWidget(progress, stretch=1)
+            self.progress_layout.addLayout(row)
+
         self.staff_table.setRowCount(len(staff))
         for row, user in enumerate(staff):
             for column, value in enumerate(
                 (user.user_id, user.student_id, user.username, user.name)
             ):
                 set_cell(self.staff_table, row, column, value)
-        self.statistics_table.setRowCount(len(statistics.tickets))
-        for row, ticket in enumerate(statistics.tickets):
-            values = (
-                ticket.name,
-                ticket.capacity,
-                ticket.confirmed,
-                ticket.waitlisted,
-                ticket.checked_in,
-                ticket.absent,
-                ticket.cancelled,
-            )
-            for column, value in enumerate(values):
-                set_cell(self.statistics_table, row, column, value)
+
+    @staticmethod
+    def _clear(layout: QVBoxLayout | QHBoxLayout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget() is not None:
+                widget = item.widget()
+                widget.hide()
+                widget.deleteLater()
+            elif item.layout() is not None:
+                StaffAndStatisticsPage._clear(item.layout())
 
     def _assign(self) -> None:
         event_id = self._selected_event_id()

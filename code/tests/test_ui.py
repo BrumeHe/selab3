@@ -158,3 +158,59 @@ def test_ticket_card_and_status_badge_render(qapp: QApplication) -> None:
     assert pixmap.width() == 420
     assert card.findChild(StatusBadge).property("tone") == "success"
     card.close()
+
+
+def test_admin_split_review_pages_execute_real_reviews(
+    qapp: QApplication,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ticketing.ui.admin import ApplicationReviewPage, EventReviewPage
+
+    initialize_application(database)
+    context = ApplicationContext(database)
+    admin = context.auth.login("admin", "Admin123!")
+    applicant = create_user(context, "applicant", (Role.PARTICIPANT,))
+    organizer = create_user(context, "review-organizer", (Role.ORGANIZER,))
+    application = context.applications.submit(applicant.user_id, "Club material")
+    category = context.categories.list_all(enabled_only=True)[0]
+    now = datetime.now(UTC)
+    event = context.events.create_event(
+        organizer.user_id,
+        EventInput(
+            category_id=category.category_id,
+            title="Pending Review Event",
+            start_time=now + timedelta(days=3),
+            end_time=now + timedelta(days=3, hours=2),
+            location="Review Hall",
+            registration_deadline=now + timedelta(days=2),
+            description="Review details",
+            contact="review@example.com",
+            ticket_types=(TicketTypeInput("Standard", 20),),
+        ),
+    )
+    context.events.submit_for_review(organizer.user_id, event.event_id)
+    context.current_user = admin
+    monkeypatch.setattr("ticketing.ui.admin.show_info", lambda *_: None)
+
+    applications = ApplicationReviewPage(context)
+    assert applications.table.rowCount() == 1
+    assert "Club material" in applications.detail.toPlainText()
+    applications.comment.setPlainText("Qualified")
+    applications._review(True)
+    assert (
+        context.applications.applications.get_by_id(
+            application.application_id
+        ).status.value
+        == "APPROVED"
+    )
+
+    events = EventReviewPage(context)
+    assert events.table.rowCount() == 1
+    assert events.detail_title.text() == "Pending Review Event"
+    events.comment.setPlainText("Incomplete information")
+    events._review(False)
+    assert context.events.get_event(event.event_id).status.value == "REJECTED"
+
+    events.close()
+    applications.close()

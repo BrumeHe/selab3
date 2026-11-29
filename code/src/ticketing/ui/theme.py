@@ -253,6 +253,34 @@ QPushButton[variant="ghost"]:hover {{
     color: white;
     border-color: white;
 }}
+QProgressBar {{
+    background: #EDF1EF;
+    border: 0;
+    border-radius: 6px;
+    min-height: 12px;
+    text-align: center;
+    color: {TEXT};
+}}
+QProgressBar::chunk {{
+    background: {PRIMARY};
+    border-radius: 6px;
+}}
+QSplitter::handle {{
+    background: transparent;
+    width: 12px;
+}}
+QFrame#staffHero {{
+    background: {PRIMARY_DARK};
+    border-radius: 12px;
+}}
+QLabel#staffHeroTitle {{
+    color: white;
+    font-size: 22px;
+    font-weight: 700;
+}}
+QLabel#staffHeroText {{
+    color: #C6DDD6;
+}}
 QToolTip {{
     color: {TEXT};
     background: {CARD};

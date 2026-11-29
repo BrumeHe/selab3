@@ -1,10 +1,12 @@
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -13,7 +15,7 @@ from PySide6.QtWidgets import (
 from ticketing.context import ApplicationContext
 from ticketing.errors import TicketingError
 from ticketing.models.entities import Category, Event, OrganizerApplication
-from ticketing.models.enums import Role
+from ticketing.models.enums import AccountStatus, Role
 from ticketing.ui.common import (
     ACCOUNT_STATUS_TEXT,
     format_datetime,
@@ -23,6 +25,7 @@ from ticketing.ui.common import (
     show_error,
     show_info,
 )
+from ticketing.ui.widgets import Card, MetricCard, PageHeader, StatusBadge
 
 ROLE_TEXT = {
     Role.PARTICIPANT: "参与者",
@@ -35,10 +38,10 @@ ROLE_TEXT = {
 class AdminPage(QTabWidget):
     def __init__(self, context: ApplicationContext) -> None:
         super().__init__()
-        self.addTab(ApplicationReviewPage(context), "组织者资质审核")
+        self.addTab(ApplicationReviewPage(context), "资质审核")
         self.addTab(EventReviewPage(context), "活动审核")
         self.addTab(CategoryAdminPage(context), "分类管理")
-        self.addTab(UserAdminPage(context), "用户管理")
+        self.addTab(UserAdminPage(context), "用户与账号")
         self.addTab(DashboardPage(context), "平台统计与日志")
         self.currentChanged.connect(self.refresh)
 
@@ -51,26 +54,50 @@ class ApplicationReviewPage(QWidget):
         super().__init__()
         self.context = context
         self.items: list[OrganizerApplication] = []
+        self.users = {}
         layout = QVBoxLayout(self)
-        self.table = make_table(("ID", "学号", "申请人", "材料", "提交时间"))
-        layout.addWidget(self.table)
+        layout.setSpacing(14)
+        layout.addWidget(PageHeader("组织者资质审核", "查看材料并在同一页面完成审核"))
+        splitter = QSplitter()
+        list_card = Card()
+        list_card.layout.addWidget(QLabel("待审核申请"))
+        self.table = make_table(("ID", "学号", "申请人", "提交时间"))
+        self.table.currentCellChanged.connect(self._show_detail)
+        list_card.layout.addWidget(self.table)
+        splitter.addWidget(list_card)
+
+        detail_card = Card()
+        detail_card.layout.addWidget(QLabel("申请详情"))
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        detail_card.layout.addWidget(self.detail)
+        detail_card.layout.addWidget(QLabel("审核意见"))
+        self.comment = QPlainTextEdit()
+        self.comment.setPlaceholderText("通过时意见可选，驳回时必须填写原因")
+        self.comment.setMaximumHeight(120)
+        detail_card.layout.addWidget(self.comment)
         controls = QHBoxLayout()
-        approve = QPushButton("审核通过")
+        approve = QPushButton("通过审核")
+        approve.setProperty("variant", "primary")
         approve.clicked.connect(lambda: self._review(True))
-        reject = QPushButton("驳回")
+        reject = QPushButton("驳回并通知")
+        reject.setProperty("variant", "danger")
         reject.clicked.connect(lambda: self._review(False))
-        refresh = QPushButton("刷新")
-        refresh.clicked.connect(self.refresh)
-        controls.addWidget(approve)
         controls.addWidget(reject)
-        controls.addWidget(refresh)
-        layout.addLayout(controls)
+        controls.addWidget(approve)
+        detail_card.layout.addLayout(controls)
+        splitter.addWidget(detail_card)
+        splitter.setSizes([430, 560])
+        layout.addWidget(splitter, stretch=1)
+        refresh = QPushButton("刷新列表")
+        refresh.clicked.connect(self.refresh)
+        layout.addWidget(refresh, alignment=Qt.AlignmentFlag.AlignRight)
         self.refresh()
 
     def refresh(self) -> None:
         try:
             self.items = self.context.applications.list_pending(self.context.user_id)
-            users = {
+            self.users = {
                 user.user_id: user
                 for user in self.context.admin.list_users(self.context.user_id)
             }
@@ -79,41 +106,51 @@ class ApplicationReviewPage(QWidget):
             return
         self.table.setRowCount(len(self.items))
         for row, application in enumerate(self.items):
-            user = users[application.user_id]
-            values = (
-                application.application_id,
-                user.student_id,
-                user.name,
-                application.material,
-                format_datetime(application.submitted_at),
-            )
-            for column, value in enumerate(values):
+            user = self.users[application.user_id]
+            for column, value in enumerate(
+                (
+                    application.application_id,
+                    user.student_id,
+                    user.name,
+                    format_datetime(application.submitted_at),
+                )
+            ):
                 set_cell(self.table, row, column, value)
         if self.items:
             self.table.selectRow(0)
+            self._show_detail(0, 0)
+        else:
+            self.detail.setPlainText("当前没有待审核申请")
+
+    def _show_detail(self, row: int, *_: object) -> None:
+        if not 0 <= row < len(self.items):
+            return
+        application = self.items[row]
+        user = self.users[application.user_id]
+        self.detail.setPlainText(
+            f"申请人：{user.name}\n"
+            f"学号：{user.student_id}\n"
+            f"用户名：{user.username}\n"
+            f"提交时间：{format_datetime(application.submitted_at)}\n\n"
+            f"申请材料\n{application.material}"
+        )
 
     def _review(self, approve: bool) -> None:
         application_id = selected_id(self.table)
         if application_id is None:
-            return
-        comment, accepted = QInputDialog.getMultiLineText(
-            self,
-            "审核意见",
-            "通过时意见可选，驳回时必须填写原因",
-        )
-        if not accepted:
             return
         try:
             self.context.applications.review(
                 self.context.user_id,
                 application_id,
                 approve=approve,
-                comment=comment,
+                comment=self.comment.toPlainText(),
             )
         except TicketingError as error:
             show_error(self, error)
             return
-        show_info(self, "审核已完成")
+        self.comment.clear()
+        show_info(self, "审核已完成，结果已通知申请人")
         self.refresh()
 
 
@@ -123,19 +160,44 @@ class EventReviewPage(QWidget):
         self.context = context
         self.items: list[Event] = []
         layout = QVBoxLayout(self)
-        self.table = make_table(("ID", "标题", "组织者 ID", "开始时间", "地点"))
-        layout.addWidget(self.table)
+        layout.setSpacing(14)
+        layout.addWidget(PageHeader("活动审核", "核对活动信息、票种容量与报名规则"))
+        splitter = QSplitter()
+        list_card = Card()
+        list_card.layout.addWidget(QLabel("待审核活动"))
+        self.table = make_table(("ID", "活动", "组织者", "提交时间"))
+        self.table.currentCellChanged.connect(self._show_detail)
+        list_card.layout.addWidget(self.table)
+        splitter.addWidget(list_card)
+
+        detail_card = Card()
+        self.detail_title = QLabel("选择活动查看详情")
+        self.detail_title.setObjectName("sectionTitle")
+        detail_card.layout.addWidget(self.detail_title)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        detail_card.layout.addWidget(self.detail)
+        detail_card.layout.addWidget(QLabel("审核意见"))
+        self.comment = QPlainTextEdit()
+        self.comment.setPlaceholderText("填写驳回原因；审核结果将通知组织者")
+        self.comment.setMaximumHeight(120)
+        detail_card.layout.addWidget(self.comment)
         controls = QHBoxLayout()
-        approve = QPushButton("审核通过并发布")
+        approve = QPushButton("通过审核并发布")
+        approve.setProperty("variant", "primary")
         approve.clicked.connect(lambda: self._review(True))
-        reject = QPushButton("驳回")
+        reject = QPushButton("驳回并通知")
+        reject.setProperty("variant", "danger")
         reject.clicked.connect(lambda: self._review(False))
-        refresh = QPushButton("刷新")
-        refresh.clicked.connect(self.refresh)
-        controls.addWidget(approve)
         controls.addWidget(reject)
-        controls.addWidget(refresh)
-        layout.addLayout(controls)
+        controls.addWidget(approve)
+        detail_card.layout.addLayout(controls)
+        splitter.addWidget(detail_card)
+        splitter.setSizes([430, 560])
+        layout.addWidget(splitter, stretch=1)
+        refresh = QPushButton("刷新列表")
+        refresh.clicked.connect(self.refresh)
+        layout.addWidget(refresh, alignment=Qt.AlignmentFlag.AlignRight)
         self.refresh()
 
     def refresh(self) -> None:
@@ -146,39 +208,56 @@ class EventReviewPage(QWidget):
             return
         self.table.setRowCount(len(self.items))
         for row, event in enumerate(self.items):
-            values = (
-                event.event_id,
-                event.title,
-                event.organizer_id,
-                format_datetime(event.start_time),
-                event.location,
-            )
-            for column, value in enumerate(values):
+            for column, value in enumerate(
+                (
+                    event.event_id,
+                    event.title,
+                    event.organizer_id,
+                    format_datetime(event.updated_at),
+                )
+            ):
                 set_cell(self.table, row, column, value)
         if self.items:
             self.table.selectRow(0)
+            self._show_detail(0, 0)
+        else:
+            self.detail_title.setText("暂无待审核活动")
+            self.detail.setPlainText("新的活动提交后会出现在这里")
+
+    def _show_detail(self, row: int, *_: object) -> None:
+        if not 0 <= row < len(self.items):
+            return
+        event = self.items[row]
+        tickets = self.context.events.list_ticket_types(event.event_id)
+        self.detail_title.setText(event.title)
+        self.detail.setPlainText(
+            f"组织者 ID：{event.organizer_id}\n"
+            f"活动时间：{format_datetime(event.start_time)} — "
+            f"{format_datetime(event.end_time)}\n"
+            f"活动地点：{event.location}\n"
+            f"报名截止：{format_datetime(event.registration_deadline)}\n"
+            f"联系方式：{event.contact}\n"
+            "候补规则：按票种容量的 50% 自动计算\n\n"
+            "票种与容量\n"
+            + "\n".join(f"{ticket.name}：{ticket.capacity} 人" for ticket in tickets)
+            + f"\n\n活动简介\n{event.description}"
+        )
 
     def _review(self, approve: bool) -> None:
         event_id = selected_id(self.table)
         if event_id is None:
-            return
-        comment, accepted = QInputDialog.getMultiLineText(
-            self,
-            "活动审核意见",
-            "通过时意见可选，驳回时必须填写原因",
-        )
-        if not accepted:
             return
         try:
             self.context.events.review_event(
                 self.context.user_id,
                 event_id,
                 approve=approve,
-                comment=comment,
+                comment=self.comment.toPlainText(),
             )
         except TicketingError as error:
             show_error(self, error)
             return
+        self.comment.clear()
         show_info(self, "活动审核已完成")
         self.refresh()
 
@@ -189,36 +268,44 @@ class CategoryAdminPage(QWidget):
         self.context = context
         self.items: list[Category] = []
         layout = QVBoxLayout(self)
+        layout.setSpacing(14)
+        layout.addWidget(PageHeader("分类管理", "停用分类不影响已有活动"))
+        card = Card()
         self.table = make_table(("ID", "名称", "状态"))
-        layout.addWidget(self.table)
-        self.name = QLineEdit()
-        self.name.setPlaceholderText("分类名称")
-        layout.addWidget(self.name)
+        card.layout.addWidget(self.table)
         controls = QHBoxLayout()
-        for text, handler in (
-            ("新建", self._create),
-            ("重命名选中分类", self._rename),
-            ("启用或停用", self._toggle),
-            ("刷新", self.refresh),
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("输入分类名称")
+        controls.addWidget(self.name)
+        for text, handler, variant in (
+            ("新建", self._create, "primary"),
+            ("重命名", self._rename, "normal"),
+            ("启用或停用", self._toggle, "normal"),
+            ("刷新", self.refresh, "normal"),
         ):
             button = QPushButton(text)
+            if variant != "normal":
+                button.setProperty("variant", variant)
             button.clicked.connect(handler)
             controls.addWidget(button)
-        layout.addLayout(controls)
+        card.layout.addLayout(controls)
+        layout.addWidget(card, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
         self.items = self.context.categories.list_all()
         self.table.setRowCount(len(self.items))
         for row, category in enumerate(self.items):
-            for column, value in enumerate(
-                (
-                    category.category_id,
-                    category.name,
+            set_cell(self.table, row, 0, category.category_id)
+            set_cell(self.table, row, 1, category.name)
+            self.table.setCellWidget(
+                row,
+                2,
+                StatusBadge(
                     "启用" if category.enabled else "停用",
-                )
-            ):
-                set_cell(self.table, row, column, value)
+                    "success" if category.enabled else "neutral",
+                ),
+            )
         if self.items:
             self.table.selectRow(0)
 
@@ -272,16 +359,22 @@ class UserAdminPage(QWidget):
         super().__init__()
         self.context = context
         layout = QVBoxLayout(self)
+        layout.setSpacing(14)
+        layout.addWidget(PageHeader("用户与账号", "禁用组织者将同步取消其已发布活动"))
+        card = Card()
         self.table = make_table(("ID", "学号", "用户名", "姓名", "角色", "状态"))
-        layout.addWidget(self.table)
+        card.layout.addWidget(self.table)
         controls = QHBoxLayout()
         disable = QPushButton("禁用选中账号")
+        disable.setProperty("variant", "danger")
         disable.clicked.connect(self._disable)
         refresh = QPushButton("刷新")
         refresh.clicked.connect(self.refresh)
         controls.addWidget(disable)
         controls.addWidget(refresh)
-        layout.addLayout(controls)
+        controls.addStretch()
+        card.layout.addLayout(controls)
+        layout.addWidget(card, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
@@ -293,16 +386,20 @@ class UserAdminPage(QWidget):
         self.table.setRowCount(len(users))
         for row, user in enumerate(users):
             roles = "、".join(ROLE_TEXT[role] for role in user.roles)
-            values = (
-                user.user_id,
-                user.student_id,
-                user.username,
-                user.name,
-                roles,
-                ACCOUNT_STATUS_TEXT[user.account_status],
-            )
-            for column, value in enumerate(values):
+            for column, value in enumerate(
+                (user.user_id, user.student_id, user.username, user.name, roles)
+            ):
                 set_cell(self.table, row, column, value)
+            self.table.setCellWidget(
+                row,
+                5,
+                StatusBadge(
+                    ACCOUNT_STATUS_TEXT[user.account_status],
+                    "success"
+                    if user.account_status is AccountStatus.ACTIVE
+                    else "danger",
+                ),
+            )
         if users:
             self.table.selectRow(0)
 
@@ -329,16 +426,21 @@ class DashboardPage(QWidget):
         super().__init__()
         self.context = context
         layout = QVBoxLayout(self)
-        self.statistics = QLabel()
-        layout.addWidget(self.statistics)
+        layout.setSpacing(14)
+        layout.addWidget(PageHeader("平台统计与操作日志", "关键业务操作均可追溯"))
+        self.metric_layout = QHBoxLayout()
+        self.metric_layout.setSpacing(12)
+        layout.addLayout(self.metric_layout)
         refresh = QPushButton("刷新统计与日志")
         refresh.clicked.connect(self.refresh)
-        layout.addWidget(refresh)
-        layout.addWidget(QLabel("最近操作日志"))
+        layout.addWidget(refresh, alignment=Qt.AlignmentFlag.AlignRight)
+        log_card = Card()
+        log_card.layout.addWidget(QLabel("最近操作日志"))
         self.log_table = make_table(
             ("ID", "操作者", "操作", "对象", "结果", "详情", "时间")
         )
-        layout.addWidget(self.log_table)
+        log_card.layout.addWidget(self.log_table)
+        layout.addWidget(log_card, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
@@ -350,22 +452,31 @@ class DashboardPage(QWidget):
         except TicketingError as error:
             show_error(self, error)
             return
-        self.statistics.setText(
-            f"用户：{statistics.user_count}    活动：{statistics.event_count}    "
-            f"已发布：{statistics.published_event_count}    "
-            f"报名记录：{statistics.registration_count}    "
-            f"签到：{statistics.check_in_count}"
-        )
+        while self.metric_layout.count():
+            item = self.metric_layout.takeAt(0)
+            if item.widget() is not None:
+                widget = item.widget()
+                widget.hide()
+                widget.deleteLater()
+        for title, value in (
+            ("平台用户", statistics.user_count),
+            ("活动总数", statistics.event_count),
+            ("已发布", statistics.published_event_count),
+            ("报名记录", statistics.registration_count),
+            ("完成签到", statistics.check_in_count),
+        ):
+            self.metric_layout.addWidget(MetricCard(title, str(value)))
         self.log_table.setRowCount(len(logs))
         for row, log in enumerate(logs):
-            values = (
-                log.log_id,
-                log.actor_id or "系统",
-                log.action,
-                f"{log.entity_type}:{log.entity_id or ''}",
-                log.result.value,
-                log.details,
-                format_datetime(log.created_at),
-            )
-            for column, value in enumerate(values):
+            for column, value in enumerate(
+                (
+                    log.log_id,
+                    log.actor_id or "系统",
+                    log.action,
+                    f"{log.entity_type}:{log.entity_id or ''}",
+                    log.result.value,
+                    log.details,
+                    format_datetime(log.created_at),
+                )
+            ):
                 set_cell(self.log_table, row, column, value)

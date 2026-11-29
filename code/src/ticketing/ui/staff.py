@@ -1,4 +1,6 @@
 from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -18,6 +20,7 @@ from ticketing.ui.common import (
     show_error,
     show_info,
 )
+from ticketing.ui.widgets import Card, PageHeader, StatusBadge
 
 
 class StaffPage(QWidget):
@@ -26,28 +29,56 @@ class StaffPage(QWidget):
         self.context = context
         self.events: list[Event] = []
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("分配给我的检票活动"))
+        layout.setSpacing(14)
+        layout.addWidget(
+            PageHeader("验票工作台", "选择负责的活动，输入参与者的动态签到码")
+        )
+
+        hero = QFrame()
+        hero.setObjectName("staffHero")
+        hero_layout = QVBoxLayout(hero)
+        title = QLabel("动态验票")
+        title.setObjectName("staffHeroTitle")
+        subtitle = QLabel("签名、有效期、活动权限和报名状态将由系统统一校验")
+        subtitle.setObjectName("staffHeroText")
+        hero_layout.addWidget(title)
+        hero_layout.addWidget(subtitle)
+        layout.addWidget(hero)
+
+        events_card = Card()
+        events_card.layout.addWidget(QLabel("分配给我的活动"))
         self.table = make_table(("ID", "活动", "开始时间", "结束时间", "地点"))
-        layout.addWidget(self.table)
+        self.table.setMaximumHeight(220)
+        events_card.layout.addWidget(self.table)
         refresh = QPushButton("刷新活动")
         refresh.clicked.connect(self.refresh)
-        layout.addWidget(refresh)
-        layout.addWidget(QLabel("参与者动态签到码"))
+        events_card.layout.addWidget(refresh)
+        layout.addWidget(events_card)
+
+        verify_card = Card()
+        verify_card.layout.addWidget(QLabel("参与者动态签到码"))
         self.code = QLineEdit()
-        self.code.setPlaceholderText("输入或粘贴参与者出示的动态码")
+        self.code.setPlaceholderText("输入或粘贴完整动态码")
         self.code.returnPressed.connect(self._redeem)
-        layout.addWidget(self.code)
+        verify_card.layout.addWidget(self.code)
         controls = QHBoxLayout()
-        redeem = QPushButton("验票核销")
+        redeem = QPushButton("立即验票核销")
+        redeem.setProperty("variant", "primary")
         redeem.clicked.connect(self._redeem)
-        paste = QPushButton("粘贴")
+        paste = QPushButton("粘贴签到码")
         paste.clicked.connect(self._paste)
-        controls.addWidget(redeem)
         controls.addWidget(paste)
-        layout.addLayout(controls)
+        controls.addWidget(redeem)
+        verify_card.layout.addLayout(controls)
+        result_row = QHBoxLayout()
+        self.result_badge = StatusBadge("等待验票", "neutral")
         self.result = QLabel("请选择活动并输入动态码")
         self.result.setWordWrap(True)
-        layout.addWidget(self.result)
+        result_row.addWidget(self.result_badge)
+        result_row.addWidget(self.result, stretch=1)
+        verify_card.layout.addLayout(result_row)
+        layout.addWidget(verify_card)
+        layout.addStretch()
         self.refresh()
 
     def refresh(self) -> None:
@@ -60,14 +91,15 @@ class StaffPage(QWidget):
             return
         self.table.setRowCount(len(self.events))
         for row, event in enumerate(self.events):
-            values = (
-                event.event_id,
-                event.title,
-                format_datetime(event.start_time),
-                format_datetime(event.end_time),
-                event.location,
-            )
-            for column, value in enumerate(values):
+            for column, value in enumerate(
+                (
+                    event.event_id,
+                    event.title,
+                    format_datetime(event.start_time),
+                    format_datetime(event.end_time),
+                    event.location,
+                )
+            ):
                 set_cell(self.table, row, column, value)
         if self.events:
             self.table.selectRow(0)
@@ -88,14 +120,23 @@ class StaffPage(QWidget):
                 self.code.text(),
             )
         except TicketingError as error:
-            self.result.setText(f"验票失败：{error}")
+            self._set_result("验票失败", str(error), "danger")
             show_error(self, error)
             return
         self.code.clear()
-        self.result.setText(f"验票成功，报名记录 ID：{registration.registration_id}")
+        self._set_result(
+            "验票通过",
+            f"报名记录 ID：{registration.registration_id} 已完成核销",
+            "success",
+        )
         show_info(self, "验票核销成功")
 
-    def _paste(self) -> None:
-        from PySide6.QtWidgets import QApplication
+    def _set_result(self, title: str, detail: str, tone: str) -> None:
+        self.result_badge.setText(title)
+        self.result_badge.setProperty("tone", tone)
+        self.result_badge.style().unpolish(self.result_badge)
+        self.result_badge.style().polish(self.result_badge)
+        self.result.setText(detail)
 
+    def _paste(self) -> None:
         self.code.setText(QApplication.clipboard().text())
