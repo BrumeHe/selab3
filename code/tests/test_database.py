@@ -19,6 +19,7 @@ def test_initialize_creates_expected_schema(database: Database) -> None:
         "organizer_applications",
         "categories",
         "events",
+        "event_sessions",
         "ticket_types",
         "event_staff",
         "registrations",
@@ -27,7 +28,7 @@ def test_initialize_creates_expected_schema(database: Database) -> None:
         "audit_logs",
         "settings",
     } <= table_names
-    assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 2
     assert database.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
 

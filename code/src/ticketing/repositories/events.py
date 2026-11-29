@@ -3,8 +3,8 @@ from dataclasses import replace
 from datetime import datetime
 
 from ticketing.database import Database
-from ticketing.models.entities import Category, Event, TicketType
-from ticketing.models.enums import EventStatus
+from ticketing.models.entities import Category, Event, EventSession, TicketType
+from ticketing.models.enums import EventStatus, SessionStatus
 
 
 class CategoryRepository:
@@ -85,7 +85,28 @@ class EventRepository:
                 event.review_comment,
             ),
         )
-        return replace(event, event_id=int(cursor.lastrowid))
+        event_id = int(cursor.lastrowid)
+        session_status = {
+            EventStatus.CANCELLED: SessionStatus.CANCELLED,
+            EventStatus.ENDED: SessionStatus.ENDED,
+        }.get(event.status, SessionStatus.SCHEDULED)
+        self.database.connection.execute(
+            """
+            INSERT INTO event_sessions (
+                event_id, name, start_time, end_time, location,
+                registration_deadline, status
+            ) VALUES (?, '默认场次', ?, ?, ?, ?, ?)
+            """,
+            (
+                event_id,
+                event.start_time.isoformat(),
+                event.end_time.isoformat(),
+                event.location,
+                event.registration_deadline.isoformat(),
+                session_status.value,
+            ),
+        )
+        return replace(event, event_id=event_id)
 
     def get_by_id(self, event_id: int) -> Event | None:
         row = self.database.connection.execute(
@@ -145,6 +166,28 @@ class EventRepository:
         )
         if cursor.rowcount == 0:
             raise LookupError("Event not found")
+        session_status = {
+            EventStatus.CANCELLED: SessionStatus.CANCELLED,
+            EventStatus.ENDED: SessionStatus.ENDED,
+        }.get(event.status, SessionStatus.SCHEDULED)
+        self.database.connection.execute(
+            """
+            UPDATE event_sessions SET
+                start_time = ?, end_time = ?, location = ?,
+                registration_deadline = ?, status = ?
+            WHERE session_id = (
+                SELECT MIN(session_id) FROM event_sessions WHERE event_id = ?
+            )
+            """,
+            (
+                event.start_time.isoformat(),
+                event.end_time.isoformat(),
+                event.location,
+                event.registration_deadline.isoformat(),
+                session_status.value,
+                event.event_id,
+            ),
+        )
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> Event:
@@ -166,24 +209,120 @@ class EventRepository:
         )
 
 
+class EventSessionRepository:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def create(self, session: EventSession) -> EventSession:
+        cursor = self.database.connection.execute(
+            """
+            INSERT INTO event_sessions (
+                event_id, name, start_time, end_time, location,
+                registration_deadline, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session.event_id,
+                session.name,
+                session.start_time.isoformat(),
+                session.end_time.isoformat(),
+                session.location,
+                session.registration_deadline.isoformat(),
+                session.status.value,
+            ),
+        )
+        return replace(session, session_id=int(cursor.lastrowid))
+
+    def get_by_id(self, session_id: int) -> EventSession | None:
+        row = self.database.connection.execute(
+            "SELECT * FROM event_sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return self._from_row(row) if row else None
+
+    def list_for_event(self, event_id: int) -> list[EventSession]:
+        rows = self.database.connection.execute(
+            """
+            SELECT * FROM event_sessions
+            WHERE event_id = ? ORDER BY start_time, session_id
+            """,
+            (event_id,),
+        ).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def update(self, session: EventSession) -> None:
+        if session.session_id is None:
+            raise ValueError("Session ID is required")
+        cursor = self.database.connection.execute(
+            """
+            UPDATE event_sessions SET
+                name = ?, start_time = ?, end_time = ?, location = ?,
+                registration_deadline = ?, status = ?
+            WHERE session_id = ?
+            """,
+            (
+                session.name,
+                session.start_time.isoformat(),
+                session.end_time.isoformat(),
+                session.location,
+                session.registration_deadline.isoformat(),
+                session.status.value,
+                session.session_id,
+            ),
+        )
+        if cursor.rowcount == 0:
+            raise LookupError("Event session not found")
+
+    @staticmethod
+    def _from_row(row: sqlite3.Row) -> EventSession:
+        return EventSession(
+            session_id=row["session_id"],
+            event_id=row["event_id"],
+            name=row["name"],
+            start_time=datetime.fromisoformat(row["start_time"]),
+            end_time=datetime.fromisoformat(row["end_time"]),
+            location=row["location"],
+            registration_deadline=datetime.fromisoformat(row["registration_deadline"]),
+            status=SessionStatus(row["status"]),
+        )
+
+
 class TicketTypeRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
     def create(self, ticket_type: TicketType) -> TicketType:
+        session_id = ticket_type.session_id
+        if session_id is None:
+            row = self.database.connection.execute(
+                """
+                SELECT session_id FROM event_sessions
+                WHERE event_id = ? ORDER BY session_id LIMIT 1
+                """,
+                (ticket_type.event_id,),
+            ).fetchone()
+            if row is None:
+                raise LookupError("Event has no sessions")
+            session_id = int(row["session_id"])
         cursor = self.database.connection.execute(
             """
-            INSERT INTO ticket_types (event_id, name, capacity, registered_count)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO ticket_types (
+                event_id, session_id, name, capacity, registered_count
+            ) VALUES (?, ?, ?, ?, ?)
             """,
             (
                 ticket_type.event_id,
+                session_id,
                 ticket_type.name,
                 ticket_type.capacity,
                 ticket_type.registered_count,
             ),
         )
-        return replace(ticket_type, ticket_type_id=int(cursor.lastrowid))
+        return replace(
+            ticket_type,
+            session_id=session_id,
+            ticket_type_id=int(cursor.lastrowid),
+        )
 
     def get_by_id(self, ticket_type_id: int) -> TicketType | None:
         row = self.database.connection.execute(
@@ -196,6 +335,16 @@ class TicketTypeRepository:
         rows = self.database.connection.execute(
             "SELECT * FROM ticket_types WHERE event_id = ? ORDER BY ticket_type_id",
             (event_id,),
+        ).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def list_for_session(self, session_id: int) -> list[TicketType]:
+        rows = self.database.connection.execute(
+            """
+            SELECT * FROM ticket_types
+            WHERE session_id = ? ORDER BY ticket_type_id
+            """,
+            (session_id,),
         ).fetchall()
         return [self._from_row(row) for row in rows]
 
@@ -252,6 +401,7 @@ class TicketTypeRepository:
         return TicketType(
             ticket_type_id=row["ticket_type_id"],
             event_id=row["event_id"],
+            session_id=row["session_id"],
             name=row["name"],
             capacity=row["capacity"],
             registered_count=row["registered_count"],

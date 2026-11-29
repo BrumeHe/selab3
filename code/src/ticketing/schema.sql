@@ -4,10 +4,7 @@ CREATE TABLE IF NOT EXISTS roles (
 );
 
 INSERT OR IGNORE INTO roles (name) VALUES
-    ('PARTICIPANT'),
-    ('ORGANIZER'),
-    ('CHECK_IN_STAFF'),
-    ('ADMIN');
+    ('PARTICIPANT'), ('ORGANIZER'), ('CHECK_IN_STAFF'), ('ADMIN');
 
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -43,8 +40,7 @@ CREATE TABLE IF NOT EXISTS organizer_applications (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_application_per_user
-ON organizer_applications(user_id)
-WHERE status = 'PENDING';
+ON organizer_applications(user_id) WHERE status = 'PENDING';
 
 CREATE TABLE IF NOT EXISTS categories (
     category_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,8 +50,7 @@ CREATE TABLE IF NOT EXISTS categories (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS one_enabled_category_name
-ON categories(name)
-WHERE enabled = 1;
+ON categories(name) WHERE enabled = 1;
 
 CREATE TABLE IF NOT EXISTS events (
     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,17 +80,38 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_organizer ON events(organizer_id);
 CREATE INDEX IF NOT EXISTS events_status_end_time ON events(status, end_time);
 
+CREATE TABLE IF NOT EXISTS event_sessions (
+    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    location TEXT NOT NULL,
+    registration_deadline TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'SCHEDULED',
+    CHECK (start_time < end_time),
+    CHECK (registration_deadline <= start_time),
+    CHECK (status IN ('SCHEDULED', 'CANCELLED', 'ENDED')),
+    UNIQUE (event_id, name),
+    FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS sessions_event_time
+ON event_sessions(event_id, start_time);
+
 CREATE TABLE IF NOT EXISTS ticket_types (
     ticket_type_id INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id INTEGER NOT NULL,
+    session_id INTEGER NOT NULL,
     name TEXT NOT NULL COLLATE NOCASE,
     capacity INTEGER NOT NULL,
     registered_count INTEGER NOT NULL DEFAULT 0,
     CHECK (capacity > 0),
     CHECK (registered_count >= 0),
     CHECK (registered_count <= capacity),
-    UNIQUE (event_id, name),
-    FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE CASCADE
+    UNIQUE (session_id, name),
+    FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE CASCADE,
+    FOREIGN KEY (session_id) REFERENCES event_sessions(session_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS event_staff (
@@ -110,6 +126,7 @@ CREATE TABLE IF NOT EXISTS registrations (
     registration_id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
     event_id INTEGER NOT NULL,
+    session_id INTEGER NOT NULL,
     ticket_type_id INTEGER NOT NULL,
     status TEXT NOT NULL,
     queue_position INTEGER,
@@ -121,19 +138,19 @@ CREATE TABLE IF NOT EXISTS registrations (
     CHECK (status <> 'WAITLISTED' OR queue_position IS NOT NULL),
     FOREIGN KEY (user_id) REFERENCES users(user_id),
     FOREIGN KEY (event_id) REFERENCES events(event_id),
+    FOREIGN KEY (session_id) REFERENCES event_sessions(session_id),
     FOREIGN KEY (ticket_type_id) REFERENCES ticket_types(ticket_type_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_registration_per_event
-ON registrations(user_id, event_id)
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_registration_per_session
+ON registrations(user_id, session_id)
 WHERE status IN ('CONFIRMED', 'WAITLISTED');
 
+CREATE INDEX IF NOT EXISTS registrations_event ON registrations(event_id);
 CREATE INDEX IF NOT EXISTS registrations_ticket_status
 ON registrations(ticket_type_id, status);
-
 CREATE INDEX IF NOT EXISTS registrations_waitlist_order
-ON registrations(ticket_type_id, queue_position)
-WHERE status = 'WAITLISTED';
+ON registrations(ticket_type_id, queue_position) WHERE status = 'WAITLISTED';
 
 CREATE TABLE IF NOT EXISTS check_in_tickets (
     ticket_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -182,4 +199,34 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
-PRAGMA user_version = 1;
+CREATE TRIGGER IF NOT EXISTS ticket_session_event_insert
+BEFORE INSERT ON ticket_types
+WHEN (SELECT event_id FROM event_sessions WHERE session_id = NEW.session_id) <> NEW.event_id
+BEGIN
+    SELECT RAISE(ABORT, 'Ticket type session does not belong to event');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ticket_session_event_update
+BEFORE UPDATE OF session_id, event_id ON ticket_types
+WHEN (SELECT event_id FROM event_sessions WHERE session_id = NEW.session_id) <> NEW.event_id
+BEGIN
+    SELECT RAISE(ABORT, 'Ticket type session does not belong to event');
+END;
+
+CREATE TRIGGER IF NOT EXISTS registration_session_insert
+BEFORE INSERT ON registrations
+WHEN (SELECT event_id FROM event_sessions WHERE session_id = NEW.session_id) <> NEW.event_id
+   OR (SELECT session_id FROM ticket_types WHERE ticket_type_id = NEW.ticket_type_id) <> NEW.session_id
+BEGIN
+    SELECT RAISE(ABORT, 'Registration session or ticket mismatch');
+END;
+
+CREATE TRIGGER IF NOT EXISTS registration_session_update
+BEFORE UPDATE OF session_id, event_id, ticket_type_id ON registrations
+WHEN (SELECT event_id FROM event_sessions WHERE session_id = NEW.session_id) <> NEW.event_id
+   OR (SELECT session_id FROM ticket_types WHERE ticket_type_id = NEW.ticket_type_id) <> NEW.session_id
+BEGIN
+    SELECT RAISE(ABORT, 'Registration session or ticket mismatch');
+END;
+
+PRAGMA user_version = 2;

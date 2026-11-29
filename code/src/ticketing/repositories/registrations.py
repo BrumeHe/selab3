@@ -12,16 +12,26 @@ class RegistrationRepository:
         self.database = database
 
     def create(self, registration: Registration) -> Registration:
+        session_id = registration.session_id
+        if session_id is None:
+            row = self.database.connection.execute(
+                "SELECT session_id FROM ticket_types WHERE ticket_type_id = ?",
+                (registration.ticket_type_id,),
+            ).fetchone()
+            if row is None:
+                raise LookupError("Ticket type not found")
+            session_id = int(row["session_id"])
         cursor = self.database.connection.execute(
             """
             INSERT INTO registrations (
-                user_id, event_id, ticket_type_id, status,
+                user_id, event_id, session_id, ticket_type_id, status,
                 queue_position, registered_at, checked_in_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 registration.user_id,
                 registration.event_id,
+                session_id,
                 registration.ticket_type_id,
                 registration.status.value,
                 registration.queue_position,
@@ -31,7 +41,11 @@ class RegistrationRepository:
                 else None,
             ),
         )
-        return replace(registration, registration_id=int(cursor.lastrowid))
+        return replace(
+            registration,
+            session_id=session_id,
+            registration_id=int(cursor.lastrowid),
+        )
 
     def get_by_id(self, registration_id: int) -> Registration | None:
         row = self.database.connection.execute(
@@ -56,6 +70,22 @@ class RegistrationRepository:
         ).fetchone()
         return self._from_row(row) if row else None
 
+    def find_current_for_user_session(
+        self,
+        user_id: int,
+        session_id: int,
+    ) -> Registration | None:
+        row = self.database.connection.execute(
+            """
+            SELECT * FROM registrations
+            WHERE user_id = ? AND session_id = ?
+              AND status IN ('CONFIRMED', 'WAITLISTED', 'CHECKED_IN', 'ABSENT')
+            ORDER BY registration_id DESC LIMIT 1
+            """,
+            (user_id, session_id),
+        ).fetchone()
+        return self._from_row(row) if row else None
+
     def list_for_user(self, user_id: int) -> list[Registration]:
         rows = self.database.connection.execute(
             """
@@ -70,6 +100,16 @@ class RegistrationRepository:
         rows = self.database.connection.execute(
             "SELECT * FROM registrations WHERE event_id = ? ORDER BY registration_id",
             (event_id,),
+        ).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def list_for_session(self, session_id: int) -> list[Registration]:
+        rows = self.database.connection.execute(
+            """
+            SELECT * FROM registrations
+            WHERE session_id = ? ORDER BY registration_id
+            """,
+            (session_id,),
         ).fetchall()
         return [self._from_row(row) for row in rows]
 
@@ -136,6 +176,7 @@ class RegistrationRepository:
             registration_id=row["registration_id"],
             user_id=row["user_id"],
             event_id=row["event_id"],
+            session_id=row["session_id"],
             ticket_type_id=row["ticket_type_id"],
             status=RegistrationStatus(row["status"]),
             queue_position=row["queue_position"],

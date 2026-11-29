@@ -5,6 +5,7 @@ from itertools import count
 from pathlib import Path
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+MIGRATION_V2_PATH = Path(__file__).with_name("migration_v2.sql")
 DEFAULT_DATABASE_PATH = Path(__file__).resolve().parents[2] / "data" / "ticketing.db"
 
 
@@ -30,7 +31,29 @@ class Database:
         return self._connection
 
     def initialize(self) -> None:
-        self._connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        version = self._connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            self._connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        elif version == 1:
+            self._migrate_to_v2()
+        elif version != 2:
+            raise RuntimeError(f"不支持的数据库版本：{version}")
+
+    def _migrate_to_v2(self) -> None:
+        self._connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            self._connection.executescript(
+                MIGRATION_V2_PATH.read_text(encoding="utf-8")
+            )
+        except BaseException:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
+        finally:
+            self._connection.execute("PRAGMA foreign_keys = ON")
+        violations = self._connection.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise RuntimeError("数据库迁移后存在外键错误")
 
     @contextmanager
     def transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:

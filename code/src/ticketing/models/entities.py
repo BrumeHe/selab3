@@ -9,6 +9,7 @@ from .enums import (
     NotificationType,
     RegistrationStatus,
     Role,
+    SessionStatus,
 )
 
 
@@ -62,11 +63,24 @@ class Event:
 
 
 @dataclass(frozen=True, slots=True)
+class EventSession:
+    event_id: int
+    name: str
+    start_time: datetime
+    end_time: datetime
+    location: str
+    registration_deadline: datetime
+    status: SessionStatus = SessionStatus.SCHEDULED
+    session_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TicketType:
     event_id: int
     name: str
     capacity: int
     registered_count: int = 0
+    session_id: int | None = None
     ticket_type_id: int | None = None
 
 
@@ -77,6 +91,7 @@ class Registration:
     ticket_type_id: int
     status: RegistrationStatus
     registered_at: datetime
+    session_id: int | None = None
     queue_position: int | None = None
     checked_in_at: datetime | None = None
     registration_id: int | None = None

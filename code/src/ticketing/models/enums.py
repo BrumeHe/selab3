@@ -28,6 +28,12 @@ class EventStatus(StrEnum):
     ENDED = "ENDED"
 
 
+class SessionStatus(StrEnum):
+    SCHEDULED = "SCHEDULED"
+    CANCELLED = "CANCELLED"
+    ENDED = "ENDED"
+
+
 class RegistrationStatus(StrEnum):
     CONFIRMED = "CONFIRMED"
     WAITLISTED = "WAITLISTED"

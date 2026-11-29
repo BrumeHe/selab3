@@ -26,7 +26,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-ticketing = ["schema.sql"]
+ticketing = ["schema.sql", "migration_v2.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
