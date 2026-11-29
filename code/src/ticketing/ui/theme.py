@@ -228,6 +228,31 @@ QLabel#loginTitle {{
     font-size: 28px;
     font-weight: 800;
 }}
+QLabel#cardTitle {{
+    font-size: 18px;
+    font-weight: 700;
+}}
+QDialog#ticketDialog {{
+    background: {PRIMARY_DARK};
+}}
+QLabel#ticketDialogTitle {{
+    color: white;
+    font-size: 24px;
+    font-weight: 700;
+}}
+QLabel#ticketDialogText {{
+    color: #C6DDD6;
+}}
+QPushButton[variant="ghost"] {{
+    background: transparent;
+    color: white;
+    border-color: #6E998E;
+}}
+QPushButton[variant="ghost"]:hover {{
+    background: #126452;
+    color: white;
+    border-color: white;
+}}
 QToolTip {{
     color: {TEXT};
     background: {CARD};

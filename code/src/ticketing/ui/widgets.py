@@ -46,8 +46,14 @@ class MetricCard(Card):
 
 
 class TicketCard(QFrame):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        notch_color: str = BACKGROUND,
+    ) -> None:
         super().__init__(parent)
+        self.notch_color = notch_color
         self.setMinimumHeight(190)
         self.body = QVBoxLayout()
         self.body.setSpacing(8)
@@ -75,7 +81,7 @@ class TicketCard(QFrame):
         painter.setPen(QPen(QColor("#C9D4D0"), 1, Qt.PenStyle.DashLine))
         painter.drawLine(18, separator_y, self.width() - 18, separator_y)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(BACKGROUND))
+        painter.setBrush(QColor(self.notch_color))
         painter.drawEllipse(-8, separator_y - 8, 16, 16)
         painter.drawEllipse(self.width() - 8, separator_y - 8, 16, 16)
         painter.end()

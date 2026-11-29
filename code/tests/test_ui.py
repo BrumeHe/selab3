@@ -77,20 +77,24 @@ def test_participant_browse_register_and_dynamic_code(
     context.current_user = participant
     monkeypatch.setattr("ticketing.ui.participant.show_info", lambda *_: None)
 
-    browse = BrowseEventsPage(context)
-    assert browse.event_table.rowCount() == 1
-    assert browse.ticket_table.rowCount() == 1
+    from ticketing.ui.ticket_dialog import DynamicTicketDialog
 
-    browse._register()
+    browse = BrowseEventsPage(context)
+    assert len(browse.cards) == 1
+    assert browse.cards[0].ticket_selector.count() == 1
+
+    browse._register(browse.cards[0])
 
     registrations = context.registrations.list_for_user(participant.user_id)
     assert len(registrations) == 1
     assert registrations[0].event_id == event.event_id
     my_registrations = MyRegistrationsPage(context)
-    my_registrations.table.selectRow(0)
-    my_registrations._start_code()
-    assert my_registrations.code.text().count(".") == 2
+    assert len(my_registrations.cards) == 1
+    ticket_dialog = DynamicTicketDialog(context, registrations[0])
+    assert ticket_dialog.code_display.text().count(".") == 2
+    assert ticket_dialog.ticket_card.notch_color == "#095346"
 
+    ticket_dialog.close()
     my_registrations.close()
     browse.close()
 

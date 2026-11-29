@@ -1,12 +1,16 @@
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -18,13 +22,20 @@ from ticketing.models.entities import Event, Registration, TicketType
 from ticketing.models.enums import RegistrationStatus, Role
 from ticketing.ui.common import (
     APPLICATION_STATUS_TEXT,
-    EVENT_STATUS_TEXT,
     REGISTRATION_STATUS_TEXT,
     format_datetime,
     make_table,
     set_cell,
     show_error,
     show_info,
+)
+from ticketing.ui.ticket_dialog import DynamicTicketDialog
+from ticketing.ui.widgets import (
+    Card,
+    PageHeader,
+    StatusBadge,
+    TicketCard,
+    make_text_label,
 )
 
 
@@ -34,13 +45,89 @@ class ParticipantPage(QTabWidget):
         self.browse_page = BrowseEventsPage(context)
         self.registrations_page = MyRegistrationsPage(context)
         self.application_page = OrganizerApplicationPage(context)
-        self.addTab(self.browse_page, "浏览与报名")
+        self.addTab(self.browse_page, "校园活动")
         self.addTab(self.registrations_page, "我的报名")
-        self.addTab(self.application_page, "组织者资质申请")
+        self.addTab(self.application_page, "组织者资质")
         self.currentChanged.connect(self.refresh)
 
     def refresh(self, *_: object) -> None:
         self.currentWidget().refresh()
+
+
+class EventCard(TicketCard):
+    def __init__(
+        self,
+        event: Event,
+        category_name: str,
+        tickets: list[TicketType],
+    ) -> None:
+        super().__init__()
+        self.activity = event
+        self.setMinimumHeight(250)
+        header = QHBoxLayout()
+        header.addWidget(StatusBadge(category_name, "neutral"))
+        header.addStretch()
+        header.addWidget(StatusBadge("报名中", "success"))
+        self.body.addLayout(header)
+        title = QLabel(event.title)
+        title.setObjectName("cardTitle")
+        title.setWordWrap(True)
+        self.body.addWidget(title)
+        self.body.addWidget(
+            make_text_label(
+                f"{format_datetime(event.start_time)} — "
+                f"{format_datetime(event.end_time)}",
+                muted=True,
+            )
+        )
+        self.body.addWidget(make_text_label(event.location, muted=True))
+        description = event.description
+        if len(description) > 72:
+            description = f"{description[:72]}…"
+        self.body.addWidget(make_text_label(description, muted=True))
+
+        self.ticket_selector = QComboBox()
+        for ticket in tickets:
+            remaining = ticket.capacity - ticket.registered_count
+            self.ticket_selector.addItem(
+                f"{ticket.name} · 剩余 {remaining}/{ticket.capacity}",
+                ticket.ticket_type_id,
+            )
+        self.footer.addWidget(self.ticket_selector, stretch=1)
+        self.register_button = QPushButton(
+            "加入候补"
+            if all(ticket.registered_count >= ticket.capacity for ticket in tickets)
+            else "立即报名"
+        )
+        self.register_button.setProperty("variant", "primary")
+        self.footer.addWidget(self.register_button)
+
+
+class EventDetailsDialog(QDialog):
+    def __init__(self, event: Event, tickets: list[TicketType]) -> None:
+        super().__init__()
+        self.setWindowTitle(event.title)
+        self.resize(620, 520)
+        layout = QVBoxLayout(self)
+        layout.addWidget(PageHeader(event.title, event.location))
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText(
+            f"活动简介\n{event.description}\n\n"
+            f"开始时间\n{format_datetime(event.start_time)}\n\n"
+            f"结束时间\n{format_datetime(event.end_time)}\n\n"
+            f"报名截止\n{format_datetime(event.registration_deadline)}\n\n"
+            f"联系方式\n{event.contact}\n\n"
+            "票种\n"
+            + "\n".join(
+                f"{ticket.name}：{ticket.registered_count}/{ticket.capacity}"
+                for ticket in tickets
+            )
+        )
+        layout.addWidget(details)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
 
 
 class BrowseEventsPage(QWidget):
@@ -48,93 +135,114 @@ class BrowseEventsPage(QWidget):
         super().__init__()
         self.context = context
         self.events: list[Event] = []
-        self.tickets: list[TicketType] = []
+        self.cards: list[EventCard] = []
+        self.categories = {}
         layout = QVBoxLayout(self)
-        header = QHBoxLayout()
-        header.addWidget(QLabel("已发布活动"))
+        layout.setSpacing(16)
+        layout.addWidget(PageHeader("校园活动", "发现感兴趣的活动，选择票种后即可报名"))
+        filters = QHBoxLayout()
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("搜索活动名称、地点或简介")
+        self.search_input.textChanged.connect(self._rebuild_cards)
+        filters.addWidget(self.search_input, stretch=1)
+        self.category_filter = QComboBox()
+        self.category_filter.addItem("全部分类", None)
+        self.category_filter.currentIndexChanged.connect(self._rebuild_cards)
+        filters.addWidget(self.category_filter)
         refresh = QPushButton("刷新")
         refresh.clicked.connect(self.refresh)
-        header.addWidget(refresh)
-        layout.addLayout(header)
+        filters.addWidget(refresh)
+        layout.addLayout(filters)
 
-        self.event_table = make_table(
-            ("ID", "标题", "地点", "开始时间", "报名截止", "状态")
-        )
-        self.event_table.currentCellChanged.connect(self._show_event)
-        layout.addWidget(self.event_table, stretch=2)
-        self.details = QPlainTextEdit()
-        self.details.setReadOnly(True)
-        self.details.setMaximumHeight(130)
-        layout.addWidget(self.details)
-        self.ticket_table = make_table(("ID", "票种", "容量", "已报名", "剩余名额"))
-        layout.addWidget(self.ticket_table)
-        self.register_button = QPushButton("报名选中的票种")
-        self.register_button.clicked.connect(self._register)
-        layout.addWidget(self.register_button)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll_content = QWidget()
+        self.grid = QGridLayout(self.scroll_content)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(16)
+        self.scroll.setWidget(self.scroll_content)
+        layout.addWidget(self.scroll, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
         try:
             self.events = self.context.events.list_published()
+            categories = self.context.categories.list_all()
         except TicketingError as error:
             show_error(self, error)
             return
-        self.event_table.setRowCount(len(self.events))
-        for row, event in enumerate(self.events):
-            values = (
-                event.event_id,
-                event.title,
-                event.location,
-                format_datetime(event.start_time),
-                format_datetime(event.registration_deadline),
-                EVENT_STATUS_TEXT[event.status],
-            )
-            for column, value in enumerate(values):
-                set_cell(self.event_table, row, column, value)
-        if self.events:
-            self.event_table.selectRow(0)
-            self._show_event(0, 0)
-        else:
-            self.details.clear()
-            self.ticket_table.setRowCount(0)
+        self.categories = {
+            category.category_id: category.name for category in categories
+        }
+        current_category = self.category_filter.currentData()
+        self.category_filter.blockSignals(True)
+        self.category_filter.clear()
+        self.category_filter.addItem("全部分类", None)
+        for category in categories:
+            self.category_filter.addItem(category.name, category.category_id)
+        index = self.category_filter.findData(current_category)
+        self.category_filter.setCurrentIndex(max(0, index))
+        self.category_filter.blockSignals(False)
+        self._rebuild_cards()
 
-    def _show_event(self, row: int, *_: object) -> None:
-        if not 0 <= row < len(self.events):
-            return
-        event = self.events[row]
-        self.details.setPlainText(
-            f"简介：{event.description}\n"
-            f"联系方式：{event.contact}\n"
-            f"结束时间：{format_datetime(event.end_time)}"
-        )
-        try:
-            self.tickets = self.context.events.list_ticket_types(event.event_id)
-        except TicketingError as error:
-            show_error(self, error)
-            return
-        self.ticket_table.setRowCount(len(self.tickets))
-        for row, ticket in enumerate(self.tickets):
-            values = (
-                ticket.ticket_type_id,
-                ticket.name,
-                ticket.capacity,
-                ticket.registered_count,
-                ticket.capacity - ticket.registered_count,
+    def _rebuild_cards(self, *_: object) -> None:
+        while self.grid.count():
+            item = self.grid.takeAt(0)
+            if item.widget() is not None:
+                widget = item.widget()
+                widget.hide()
+                widget.deleteLater()
+        self.cards.clear()
+        query = self.search_input.text().strip().casefold()
+        category_id = self.category_filter.currentData()
+        visible = [
+            event
+            for event in self.events
+            if (category_id is None or event.category_id == category_id)
+            and (
+                not query
+                or query
+                in f"{event.title} {event.location} {event.description}".casefold()
             )
-            for column, value in enumerate(values):
-                set_cell(self.ticket_table, row, column, value)
-        if self.tickets:
-            self.ticket_table.selectRow(0)
+        ]
+        if not visible:
+            empty = QLabel("没有符合条件的已发布活动")
+            empty.setObjectName("muted")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.grid.addWidget(empty, 0, 0, 1, 2)
+            return
+        for index, event in enumerate(visible):
+            try:
+                tickets = self.context.events.list_ticket_types(event.event_id)
+            except TicketingError as error:
+                show_error(self, error)
+                continue
+            card = EventCard(
+                event,
+                self.categories.get(event.category_id, "校园活动"),
+                tickets,
+            )
+            card.register_button.clicked.connect(
+                lambda _=False, current=card: self._register(current)
+            )
+            details = QPushButton("查看详情")
+            details.clicked.connect(
+                lambda _=False, current=card: self._show_details(current)
+            )
+            card.body.addWidget(details, alignment=Qt.AlignmentFlag.AlignLeft)
+            self.cards.append(card)
+            self.grid.addWidget(card, index // 2, index % 2)
+        self.grid.setRowStretch(len(visible) // 2 + 1, 1)
 
-    def _register(self) -> None:
-        row = self.ticket_table.currentRow()
-        if not 0 <= row < len(self.tickets):
-            QMessageBox.warning(self, "未选择", "请先选择活动和票种")
+    def _register(self, card: EventCard) -> None:
+        ticket_type_id = card.ticket_selector.currentData()
+        if ticket_type_id is None:
+            QMessageBox.warning(self, "无可用票种", "该活动暂时没有可报名的票种")
             return
         try:
             registration = self.context.registrations.register(
                 self.context.user_id,
-                self.tickets[row].ticket_type_id,
+                ticket_type_id,
             )
         except TicketingError as error:
             show_error(self, error)
@@ -142,10 +250,77 @@ class BrowseEventsPage(QWidget):
         message = (
             f"已加入候补，队列位置：{registration.queue_position}"
             if registration.status is RegistrationStatus.WAITLISTED
-            else "报名成功，签到凭证已生成"
+            else "报名成功，签到票券已生成"
         )
         show_info(self, message)
         self.refresh()
+
+    def _show_details(self, card: EventCard) -> None:
+        tickets = self.context.events.list_ticket_types(card.activity.event_id)
+        EventDetailsDialog(card.activity, tickets).exec()
+
+
+class RegistrationCard(TicketCard):
+    def __init__(
+        self,
+        registration: Registration,
+        event: Event,
+        ticket: TicketType,
+    ) -> None:
+        super().__init__()
+        self.registration = registration
+        self.setMinimumHeight(220)
+        header = QHBoxLayout()
+        category = StatusBadge(ticket.name, "neutral")
+        header.addWidget(category)
+        header.addStretch()
+        tone = {
+            RegistrationStatus.CONFIRMED: "success",
+            RegistrationStatus.WAITLISTED: "warning",
+            RegistrationStatus.CANCELLED: "neutral",
+            RegistrationStatus.CHECKED_IN: "success",
+            RegistrationStatus.ABSENT: "danger",
+        }[registration.status]
+        header.addWidget(
+            StatusBadge(REGISTRATION_STATUS_TEXT[registration.status], tone)
+        )
+        self.body.addLayout(header)
+        title = QLabel(event.title)
+        title.setObjectName("cardTitle")
+        title.setWordWrap(True)
+        self.body.addWidget(title)
+        queue = (
+            f" · 候补第 {registration.queue_position} 位"
+            if registration.status is RegistrationStatus.WAITLISTED
+            else ""
+        )
+        self.body.addWidget(
+            make_text_label(
+                f"{ticket.name}{queue}\n"
+                f"活动时间：{format_datetime(event.start_time)}\n"
+                f"报名时间：{format_datetime(registration.registered_at)}",
+                muted=True,
+            )
+        )
+        self.cancel_button = QPushButton(
+            "取消报名"
+            if registration.status is RegistrationStatus.CONFIRMED
+            else "取消候补"
+        )
+        self.cancel_button.setProperty("variant", "danger")
+        self.ticket_button = QPushButton("出示签到票券")
+        self.ticket_button.setProperty("variant", "primary")
+        self.footer.addStretch()
+        self.footer.addWidget(self.cancel_button)
+        self.footer.addWidget(self.ticket_button)
+        active = registration.status in (
+            RegistrationStatus.CONFIRMED,
+            RegistrationStatus.WAITLISTED,
+        )
+        self.cancel_button.setVisible(active)
+        self.ticket_button.setVisible(
+            registration.status is RegistrationStatus.CONFIRMED
+        )
 
 
 class MyRegistrationsPage(QWidget):
@@ -153,78 +328,60 @@ class MyRegistrationsPage(QWidget):
         super().__init__()
         self.context = context
         self.items: list[Registration] = []
-        self.code_registration_id: int | None = None
+        self.cards: list[RegistrationCard] = []
         layout = QVBoxLayout(self)
-        self.table = make_table(("ID", "活动", "票种", "状态", "候补位置", "报名时间"))
-        self.table.currentCellChanged.connect(self._selection_changed)
-        layout.addWidget(self.table)
-        buttons = QHBoxLayout()
-        self.code_button = QPushButton("出示动态签到码")
-        self.code_button.clicked.connect(self._start_code)
-        cancel = QPushButton("取消选中报名或候补")
-        cancel.clicked.connect(self._cancel)
-        refresh = QPushButton("刷新")
+        layout.setSpacing(16)
+        layout.addWidget(PageHeader("我的报名", "报名、候补和签到票券都保存在这里"))
+        refresh = QPushButton("刷新记录")
         refresh.clicked.connect(self.refresh)
-        buttons.addWidget(self.code_button)
-        buttons.addWidget(cancel)
-        buttons.addWidget(refresh)
-        layout.addLayout(buttons)
-        self.code = QLineEdit()
-        self.code.setReadOnly(True)
-        self.code.setPlaceholderText("选择报名成功的记录后出示动态码")
-        layout.addWidget(self.code)
-        code_footer = QHBoxLayout()
-        self.expiry = QLabel()
-        copy = QPushButton("复制签到码")
-        copy.clicked.connect(self._copy_code)
-        code_footer.addWidget(self.expiry)
-        code_footer.addWidget(copy)
-        layout.addLayout(code_footer)
-        self.timer = QTimer(self)
-        self.timer.setInterval(1000)
-        self.timer.timeout.connect(self._refresh_code)
-        self.timer.start()
+        layout.addWidget(refresh, alignment=Qt.AlignmentFlag.AlignRight)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll_content = QWidget()
+        self.cards_layout = QVBoxLayout(self.scroll_content)
+        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.cards_layout.setSpacing(16)
+        self.scroll.setWidget(self.scroll_content)
+        layout.addWidget(self.scroll, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
-        self.code_registration_id = None
-        self.code.clear()
-        self.expiry.clear()
         try:
             self.items = self.context.registrations.list_for_user(self.context.user_id)
         except TicketingError as error:
             show_error(self, error)
             return
-        self.table.setRowCount(len(self.items))
-        for row, registration in enumerate(self.items):
+        while self.cards_layout.count():
+            item = self.cards_layout.takeAt(0)
+            if item.widget() is not None:
+                widget = item.widget()
+                widget.hide()
+                widget.deleteLater()
+        self.cards.clear()
+        for registration in self.items:
             event = self.context.events.get_event(registration.event_id)
             ticket = next(
-                ticket
-                for ticket in self.context.events.list_ticket_types(event.event_id)
-                if ticket.ticket_type_id == registration.ticket_type_id
+                item
+                for item in self.context.events.list_ticket_types(event.event_id)
+                if item.ticket_type_id == registration.ticket_type_id
             )
-            values = (
-                registration.registration_id,
-                event.title,
-                ticket.name,
-                REGISTRATION_STATUS_TEXT[registration.status],
-                registration.queue_position or "",
-                format_datetime(registration.registered_at),
+            card = RegistrationCard(registration, event, ticket)
+            card.cancel_button.clicked.connect(
+                lambda _=False, current=registration: self._cancel(current)
             )
-            for column, value in enumerate(values):
-                set_cell(self.table, row, column, value)
-        if self.items:
-            self.table.selectRow(0)
+            card.ticket_button.clicked.connect(
+                lambda _=False, current=registration: self._show_ticket(current)
+            )
+            self.cards.append(card)
+            self.cards_layout.addWidget(card)
+        if not self.items:
+            empty = QLabel("还没有报名记录，去校园活动页看看吧")
+            empty.setObjectName("muted")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.cards_layout.addWidget(empty)
+        self.cards_layout.addStretch()
 
-    def _selected_registration(self) -> Registration | None:
-        row = self.table.currentRow()
-        return self.items[row] if 0 <= row < len(self.items) else None
-
-    def _cancel(self) -> None:
-        registration = self._selected_registration()
-        if registration is None:
-            QMessageBox.warning(self, "未选择", "请先选择报名记录")
-            return
+    def _cancel(self, registration: Registration) -> None:
         answer = QMessageBox.question(
             self,
             "确认取消",
@@ -243,39 +400,8 @@ class MyRegistrationsPage(QWidget):
         show_info(self, "报名或候补已取消；如有候补，系统已自动递补")
         self.refresh()
 
-    def _start_code(self) -> None:
-        registration = self._selected_registration()
-        if registration is None:
-            QMessageBox.warning(self, "未选择", "请先选择报名记录")
-            return
-        self.code_registration_id = registration.registration_id
-        self._refresh_code()
-
-    def _selection_changed(self, *_: object) -> None:
-        self.code_registration_id = None
-        self.code.clear()
-        self.expiry.clear()
-
-    def _refresh_code(self) -> None:
-        if self.code_registration_id is None:
-            return
-        try:
-            dynamic = self.context.check_in.generate_dynamic_code(
-                self.context.user_id,
-                self.code_registration_id,
-            )
-        except TicketingError as error:
-            self.code_registration_id = None
-            self.code.clear()
-            self.expiry.setText(str(error))
-            return
-        self.code.setText(dynamic.code)
-        self.expiry.setText(f"有效至 {format_datetime(dynamic.expires_at)}")
-
-    def _copy_code(self) -> None:
-        if self.code.text():
-            QApplication.clipboard().setText(self.code.text())
-            self.expiry.setText("签到码已复制")
+    def _show_ticket(self, registration: Registration) -> None:
+        DynamicTicketDialog(self.context, registration).exec()
 
 
 class OrganizerApplicationPage(QWidget):
@@ -283,18 +409,27 @@ class OrganizerApplicationPage(QWidget):
         super().__init__()
         self.context = context
         layout = QVBoxLayout(self)
+        layout.setSpacing(16)
+        layout.addWidget(PageHeader("组织者资质", "通过审核后即可创建、发布并管理活动"))
+        form_card = Card()
         if Role.ORGANIZER in context.current_user.roles:
-            layout.addWidget(QLabel("你已具备组织者角色，可以使用组织者功能。"))
-        layout.addWidget(QLabel("申请材料"))
+            form_card.layout.addWidget(
+                StatusBadge("组织者权限已开通", "success"),
+                alignment=Qt.AlignmentFlag.AlignLeft,
+            )
+        form_card.layout.addWidget(QLabel("申请材料"))
         self.material = QPlainTextEdit()
         self.material.setPlaceholderText("说明组织经验、所属社团或其他资质")
-        layout.addWidget(self.material)
+        self.material.setMaximumHeight(140)
+        form_card.layout.addWidget(self.material)
         submit = QPushButton("提交申请")
+        submit.setProperty("variant", "primary")
         submit.clicked.connect(self._submit)
-        layout.addWidget(submit)
+        form_card.layout.addWidget(submit, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(form_card)
         layout.addWidget(QLabel("申请记录"))
         self.table = make_table(("ID", "材料", "状态", "审核意见", "提交时间"))
-        layout.addWidget(self.table)
+        layout.addWidget(self.table, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
