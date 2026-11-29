@@ -4,6 +4,7 @@ from ticketing.bootstrap import initialize_application
 from ticketing.context import ApplicationContext
 from ticketing.database import Database
 from ticketing.ui.main_window import MainWindow
+from ticketing.ui.theme import apply_theme
 
 
 class TicketingApp(MainWindow):
@@ -15,6 +16,7 @@ def main() -> int:
     initialize_application(database)
     context = ApplicationContext(database)
     app = QApplication([])
+    apply_theme(app)
     window = TicketingApp(context)
     window.show()
     try:

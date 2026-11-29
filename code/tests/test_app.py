@@ -26,7 +26,7 @@ def test_admin_login_creates_role_workspace(
 
     window.login_page._login()
 
-    assert window.windowTitle() == "活动票务与报名系统"
+    assert window.windowTitle() == "CampusPass · 活动票务与报名系统"
     assert window.workspace is not None
     navigation = window.workspace.navigation
     assert navigation.item(0).text() == "管理员"

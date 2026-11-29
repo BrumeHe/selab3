@@ -137,3 +137,20 @@ def test_staff_page_lists_assigned_event(
     assert page.table.rowCount() == 1
     assert page.table.item(0, 1).text() == "UI Test Event"
     page.close()
+
+
+def test_ticket_card_and_status_badge_render(qapp: QApplication) -> None:
+    from ticketing.ui.widgets import StatusBadge, TicketCard
+
+    card = TicketCard()
+    card.body.addWidget(StatusBadge("报名中", "success"))
+    card.footer.addWidget(StatusBadge("剩余 86 个名额", "neutral"))
+    card.resize(420, 210)
+    card.show()
+    qapp.processEvents()
+
+    pixmap = card.grab()
+    assert not pixmap.isNull()
+    assert pixmap.width() == 420
+    assert card.findChild(StatusBadge).property("tone") == "success"
+    card.close()

@@ -1,5 +1,6 @@
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -35,9 +36,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.context = context
         self.workspace: Workspace | None = None
-        self.setWindowTitle("活动票务与报名系统")
-        self.resize(1200, 800)
-        self.setMinimumSize(1000, 700)
+        self.setWindowTitle("CampusPass · 活动票务与报名系统")
+        self.resize(1280, 840)
+        self.setMinimumSize(1100, 740)
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
         self.login_page = LoginPage(context)
@@ -67,24 +68,73 @@ class Workspace(QWidget):
     def __init__(self, context: ApplicationContext) -> None:
         super().__init__()
         self.context = context
-        outer = QVBoxLayout(self)
-        header = QHBoxLayout()
         user = context.current_user
         roles = "、".join(ROLE_NAMES[role] for role in user.roles)
-        header.addWidget(QLabel(f"{user.name}（{user.username}）｜{roles}"))
-        header.addStretch()
-        logout = QPushButton("退出登录")
-        logout.clicked.connect(self._logout)
-        header.addWidget(logout)
-        outer.addLayout(header)
 
-        content = QHBoxLayout()
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(220)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(20, 28, 20, 22)
+        sidebar_layout.setSpacing(8)
+        brand = QLabel("CampusPass")
+        brand.setObjectName("sidebarBrand")
+        subtitle = QLabel("校园活动通行证")
+        subtitle.setObjectName("sidebarSubtitle")
+        sidebar_layout.addWidget(brand)
+        sidebar_layout.addWidget(subtitle)
+        sidebar_layout.addSpacing(24)
+
         self.navigation = QListWidget()
-        self.navigation.setMaximumWidth(180)
+        self.navigation.setObjectName("navigation")
+        sidebar_layout.addWidget(self.navigation, stretch=1)
+        avatar = QLabel(user.name[:1])
+        avatar.setStyleSheet(
+            "background: #E4F3EE; color: #0E7A66; border-radius: 18px;"
+            "font-size: 17px; font-weight: 700; padding: 8px;"
+        )
+        avatar.setFixedSize(38, 38)
+        user_row = QHBoxLayout()
+        user_row.addWidget(avatar)
+        user_details = QVBoxLayout()
+        user_details.setSpacing(1)
+        user_details.addWidget(QLabel(user.name))
+        role_label = QLabel(roles)
+        role_label.setObjectName("sidebarSubtitle")
+        user_details.addWidget(role_label)
+        user_row.addLayout(user_details)
+        sidebar_layout.addLayout(user_row)
+        outer.addWidget(sidebar)
+
+        content = QFrame()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        topbar = QFrame()
+        topbar.setObjectName("topbar")
+        topbar_layout = QHBoxLayout(topbar)
+        topbar_layout.setContentsMargins(28, 16, 28, 16)
+        self.page_title = QLabel()
+        self.page_title.setObjectName("pageTitle")
+        topbar_layout.addWidget(self.page_title)
+        topbar_layout.addStretch()
+        topbar_layout.addWidget(QLabel(f"{user.name} · {user.username}"))
+        logout = QPushButton("退出登录")
+        logout.setProperty("variant", "danger")
+        logout.clicked.connect(self._logout)
+        topbar_layout.addWidget(logout)
+        content_layout.addWidget(topbar)
+
+        page_container = QFrame()
+        page_layout = QVBoxLayout(page_container)
+        page_layout.setContentsMargins(24, 22, 24, 24)
         self.pages = QStackedWidget()
-        content.addWidget(self.navigation)
-        content.addWidget(self.pages, stretch=1)
-        outer.addLayout(content)
+        page_layout.addWidget(self.pages)
+        content_layout.addWidget(page_container, stretch=1)
+        outer.addWidget(content, stretch=1)
 
         if Role.PARTICIPANT in user.roles:
             self._add_page("参与者", ParticipantPage(context))
@@ -110,6 +160,7 @@ class Workspace(QWidget):
 
     def _change_page(self, row: int) -> None:
         self.pages.setCurrentIndex(row)
+        self.page_title.setText(self.navigation.item(row).text())
         page = self.pages.currentWidget()
         if hasattr(page, "refresh"):
             page.refresh()
